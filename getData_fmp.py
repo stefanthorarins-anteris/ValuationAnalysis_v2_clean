@@ -177,8 +177,46 @@ def get_fundamentals_fmp(Tickers_df, cdx_df, BoMetric_df, baseurl,
                     try:
                         tempfund, _sanity_rep = npol.refuse_impossible_cells(
                             tempfund, verbose=False)
+                        #  THE PRIMARY REPORT IS BANKED FIRST (review F-3, 2026-09-07).  It used
+                        #  to be appended AFTER the re-stamp, so a raise inside the re-stamp
+                        #  would land in the `except` below with the frame ALREADY BLANKED --
+                        #  `tempfund` is rebound by the line above -- and the report DROPPED.
+                        #  That combination is the worst one available: `data_quality`'s restore
+                        #  map never sees the refused values, so checks 3/5/6 skip on exactly the
+                        #  rows most likely to be corrupt and a prefix deletion silently does not
+                        #  happen, while the warning printed below says the RAW values are in use.
+                        #  Unreachable today only because `fillPreReqdf` runs the same derivation
+                        #  unguarded a few lines earlier, so anything that could raise here has
+                        #  already raised; that is an accident of call order, not a defence.
+                        #  (The earlier comment here claimed the re-stamp had to be INSIDE this
+                        #  `try` to avoid a half-corrected frame.  That was wrong: the blanking is
+                        #  already committed either way, so the only thing the ordering decides is
+                        #  whether the report survives.)
                         if len(_sanity_rep):
                             sanity_refusals.append(_sanity_rep)
+                        #  ---- RE-DERIVE WHAT THE REFUSAL JUST DISOWNED (Q-92) -------------
+                        #  `price`, `epsTTM` and `grahamNumber` were stamped by `fillPreReqdf`,
+                        #  which runs BEFORE this hook, so a derived cell computed from a raw
+                        #  cell the pass has just blanked would otherwise keep a finite value
+                        #  and every consumer of it would read a number the pipeline has
+                        #  already judged corrupt.  MEASURED on the 2026-08-11 and 2026-08-13
+                        #  CUR3K panels: 35 rows each where `bookValuePerShare` is refused and
+                        #  `grahamNumber` stays finite with `grahamUndefinedReason` reading ''
+                        #  -- i.e. "Graham is defined" -- which is false.  `price` measures 0
+                        #  on all five panels checked, because it is itself in
+                        #  `PRICE_SCALE_REFUSE`; the re-derivation makes that a STRUCTURAL
+                        #  property instead of a coincidence of one rule's refuse tuple.
+                        #  IT STAYS INSIDE THIS `try` so a raise costs the TICKER and not the
+                        #  12-hour fetch -- but the primary report is already banked above, so a
+                        #  raise here now loses only the DERIVED blanks, and those cells keep
+                        #  their (stale) values rather than going NaN unrecorded.
+                        tempfund, _derived_rep = restamp_derived_after_refusal(tempfund)
+                        #  Appended to the SAME report the primary refusals go to, so
+                        #  `nan_policy.refusal_restore_map` -- and therefore `data_quality`
+                        #  PASS 1 -- sees the pre-refusal value of a re-derived blank.  Without
+                        #  it a blanked `price` would silently suppress a prefix deletion.
+                        if len(_derived_rep):
+                            sanity_refusals.append(_derived_rep)
                     except Exception as _sane_err:
                         _bar_print('WARNING: input-sanity check did not run for %s (%s: %s)'
                                    ' -- its RAW vendor values are used unmodified.'
@@ -458,17 +496,19 @@ def fillPreReqdf(tempfund,preReq_dict,bs,inc,cf,km,fr,conflicts=None,fallbacks=N
                 # a length assignment.  Reindex onto tempfund's own index instead: aligned
                 # by position on the fallback (RangeIndex), correct on the join path, and it
                 # yields NaN rather than an exception where a statement is short.
-                if used_join:
-                    _km, _inc = aligned['km'], aligned['inc']
-                    _price = pd.Series(_km['marketCap'].values
-                                       / _inc['weightedAverageShsOut'].values,
-                                       index=tempfund.index)
-                else:
-                    _price = (pd.to_numeric(km['marketCap'], errors='coerce')
-                              / pd.to_numeric(inc['weightedAverageShsOut'],
-                                              errors='coerce')).reindex(tempfund.index)
-                tempfund['price'] = _price.replace([np.inf, -np.inf], np.nan)
+                #  DERIVED BELOW, FROM THE FRAME, NOT HERE FROM `km`/`inc` (Q-92).  See
+                #  `stamp_price` for the whole argument and the bit-identity measurement.  The
+                #  key is kept in `preReq_dict` because the dict is the schema, and the branch
+                #  is kept as an explicit no-op rather than deleted so that a reader of the
+                #  dict does not go looking for a missing assignment.
+                pass
 
+    #  ORDER, MADE EXPLICIT (Q-92).  `price` is derived from `tempfund`'s OWN `marketCap` and
+    #  `weightedAverageShsOut`, so it has to run AFTER the loop that fills them.  It used to be
+    #  computed inside the loop's `other` branch from `km`/`inc` directly, which worked only
+    #  because `preReq_dict` happens to list `other` last -- an implicit dependency on dict
+    #  insertion order for a load-bearing derivation.
+    tempfund = stamp_price(tempfund)
     tempfund = stamp_frequency_and_graham(tempfund, conflicts=conflicts)
 
     # Keep the RAW fiscal period-end date BEFORE setDatesToQuarterly overwrites `date`
@@ -676,6 +716,216 @@ def build_bometric_rows(tempfund, tempMetric_df, rpy, dicts=None):
     return tempMetric_df.drop(tempMetric_df.tail(rpy).index)
 
 
+#  THE DERIVED FIELDS, AND WHY THEY ARE THEIR OWN FUNCTIONS (Q-92).
+#  `price`, `epsTTM` and `grahamNumber` are computed from RAW statement cells that
+#  `nan_policy.refuse_impossible_cells` can refuse -- and that pass runs AFTER them, in
+#  `get_fundamentals_fmp`'s loop.  So each derivation has to be callable a SECOND time, on the
+#  blanked frame, and each one therefore reads the FRAME rather than the statement frames it was
+#  first built from.  `restamp_derived_after_refusal` is that second call.
+#
+#  RE-DERIVATION RATHER THAN A DEPENDENCY TABLE: `epsTTM`'s numerator is a rolling `rpy`-row
+#  sum, so one refused `netIncome` makes the metric undefined on `rpy` rows, not one.  Running
+#  the same code again is correct for any dependency shape and keeps one definition of each
+#  formula.  See the Q-92 block in `nan_policy` beside `record_derived_refusals`.
+DERIVED_FROM_REFUSABLE = ('price', 'epsTTM', 'grahamNumber')
+
+
+def stamp_price(tempfund):
+    """`price` = marketCap / weightedAverageShsOut, from the frame's own columns.
+
+    PRICE = marketCap / weightedAverageShsOut  (audit C-2 fix, 2026-07-19).
+
+    It used to be derived as quarterly-PE * quarterly-EPS:
+      fr['priceEarningsRatio'] * (inc['netIncome'] / inc['weightedAverageShsOut'])
+    but FMP's QUARTERLY priceEarningsRatio is ANNUALISED -- and the basis is an ANNUALISED
+    SINGLE QUARTER, `price / (4 * eps_quarter)`, NOT a trailing sum.  (An earlier version of
+    this comment said "price / TTM-ish EPS": the x4 it proved is real, the TTM reading of it
+    was wrong.  Established arithmetically on nine deliberately-seasonal quarters -- implied
+    earnings pin to 4.00 x NI_quarter within 0.7% on all nine, while the TTM ratio swings
+    0.63-1.51.  `priceEarningsRatio` and `peRatio` are bit-identical in the response, so this
+    settles both.  See calcMetrics._peg_growth_defined, which depends on the same finding.)
+    The EPS factor there is a SINGLE quarter, so the product came out at ~1/4 of the real share
+    price.  Proven on the 2026-07-17 panel: marketCap / (price * shares) had median 3.99992 and
+    69% of all 176,193 usable rows inside +-1% of exactly 4.0.
+
+    The damage was NOT the uniform scale (z-scored metrics are invariant to it) but the Stage-1
+    Tier-S UNITY test grahamNumber/price > 1, which is scale-SENSITIVE: on the same panel it
+    passed 70.6% of rows on the divided price vs 13.4% on marketCap/shares -- a weight-1.0
+    criterion that had degenerated into "almost everyone passes".
+
+    marketCap and weightedAverageShsOut are both already fetched, are in the company's own
+    reporting currency (so the ratio is currency-consistent) and are both as-of the statement
+    period end (verified: 24 distinct marketCap values per source, no lookahead), which is
+    exactly the as-of convention every price-based metric here assumes.
+
+    +-inf (shares == 0) is normalised to NaN: an undefined price must read as MISSING to
+    checkIfValidFS, which runs on tempfund before forceNumOnDf's inf->NaN sweep.
+
+    IT READS `tempfund`, NOT `km`/`inc`, AND THAT IS THE Q-92 CHANGE.  The previous form divided
+    the two ALIGNED statement frames and had to carry its own length-safety reindex for the
+    positional-fallback path (a `ValueError: Length of values (7) does not match length of index
+    (6)` that killed a fetch once).  Both of those inputs are ALREADY on the frame, put there by
+    the same `preReq_dict` loop and by the same alignment, so dividing the frame's own columns
+    is the same arithmetic with the length problem structurally absent -- and, critically, it is
+    a form that can be RUN AGAIN after `refuse_impossible_cells` has blanked a cell.
+    BIT-IDENTITY MEASURED, not assumed: on the two current-generation saved panels the shipped
+    `price` column equals `marketCap / weightedAverageShsOut` EXACTLY (not approximately) on
+    every computable row -- 60,754 of 60,754 on CUR3K 2026-08-11 and 60,853 of 60,853 on CUR3K
+    2026-08-13 -- with zero rows where one is NaN and the other is not.  The three NA1_EU1
+    panels do NOT satisfy it (517 of 211,504 on 2026-01-08), and that is the expected answer,
+    not a counter-example: they predate the 2026-07-19 fix and carry the old PE x EPS price.
+    `test_input_sanity` pins the identity on a fixture.
+    """
+    mcap = pd.to_numeric(tempfund.get('marketCap'), errors='coerce')
+    shares = pd.to_numeric(tempfund.get('weightedAverageShsOut'), errors='coerce')
+    if mcap is None or shares is None:
+        return tempfund
+    tempfund['price'] = (mcap / shares).replace([np.inf, -np.inf], np.nan)
+    return tempfund
+
+
+def stamp_graham_and_epsTTM(tempfund, rpy):
+    """`grahamNumber`, `epsTTM` and `grahamUndefinedReason` for one source, at `rpy` rows/year.
+
+    EXTRACTED from `stamp_frequency_and_graham` (Q-92, 2026-09-07) with NO behavioural change,
+    so the derivation can be run a SECOND time on a frame `refuse_impossible_cells` has blanked.
+    It already read only frame columns (`netIncome`, `weightedAverageShsOut`,
+    `bookValuePerShare`), which is what makes the extraction free.  `rpy` is passed in rather
+    than re-derived because the frequency classification is decided in exactly one place; the
+    post-refusal caller reads the verdict this module stamped.
+
+    CONTRACT (unchanged): `tempfund` is NEWEST-FIRST, the raw FMP statement order, which the
+    TTM rolling sum depends on.
+    """
+    _ni = pd.to_numeric(tempfund.get('netIncome'), errors='coerce')
+    _sh = pd.to_numeric(tempfund.get('weightedAverageShsOut'), errors='coerce')
+    _bvps = pd.to_numeric(tempfund.get('bookValuePerShare'), errors='coerce')
+    # tempfund is NEWEST-FIRST here (raw FMP order), so a forward-looking rolling sum on
+    # the reversed series gives each row the sum of ITSELF plus the (rpy-1) older rows.
+    _pair = pd.concat([_ni, _sh], axis=1)
+    _pair = _pair.where(_pair.notna().all(axis=1))       # aligned rows only
+    _ni_ttm = _pair.iloc[::-1, 0].rolling(int(rpy)).sum().iloc[::-1]
+    _eps_ttm = _ni_ttm / _sh
+    _graham = np.sqrt(22.5 * _eps_ttm.where(_eps_ttm > 0)
+                      * _bvps.where(_bvps > 0))
+    tempfund['grahamNumber'] = _graham.replace([np.inf, -np.inf], np.nan).values
+    # EXPOSE the TTM EPS this function already computed (additive, 2026-07-29).  It is the
+    # canonical trailing-year EPS on this panel -- rpy-aware, one consistent share basis, and
+    # the SAME basis as `price` (marketCap/weightedAverageShsOut) -- so any consumer needing a
+    # trailing P/E must use THIS rather than re-deriving it.  The pick-log's entry valuation is
+    # the first such consumer; without this it would have had to duplicate the convention, and
+    # a second definition of trailing EPS is exactly how two parts of this pipeline end up
+    # disagreeing about the same company.  FMP's own `earningsYield` is NOT a substitute: it is
+    # computed against FMP's price, not the corrected one.
+    tempfund['epsTTM'] = _eps_ttm.replace([np.inf, -np.inf], np.nan).values
+    # WHY each undefined Graham row is undefined (ruling Q1.3, 2026-07-26).  Graham stays a
+    # NaN -> Stage-1 FAIL, but the fail now carries a REASON, per row, so the deferred CEO
+    # question -- should that Tier-S w=1.0 slot be cheapness, or the
+    # profitability AND asset-backing AND cheapness conjunction it actually is? -- is
+    # answerable from run incidence instead of by argument.  Order matters: missing inputs
+    # are reported as missing, not mislabelled as negative.
+    #
+    # AND A REFUSED INPUT IS A MISSING INPUT (Q-92).  When this runs the SECOND time, on the
+    # frame `refuse_impossible_cells` has blanked, a row whose `bookValuePerShare` was refused
+    # comes out `graham_missing_inputs` -- which is the truthful reading: the cell is absent
+    # because the pass disowned it.  `graham_missing_inputs` is deliberately NOT in
+    # `nan_policy.GRAHAM_ADVERSE_REASONS`, so the row abstains at the column median instead of
+    # taking the adverse boundary of 0.0.  That is the CEO's abstain ruling applied to its own
+    # downstream label; before this the same row read '' -- "Graham is defined" -- which was
+    # false on 35 rows of each 2026-08 CUR3K panel and on 171-279 rows of the NA1_EU1 panels.
+    _reason = pd.Series('', index=tempfund.index, dtype=object)
+    _defined = _graham.notna()
+    #  ---- PRECEDENCE, AND F-1 IS WHY IT IS THIS PRECEDENCE (review, 2026-09-07) -----------
+    #  *** A REFUSED BOOK VALUE DOES NOT ERASE A NEGATIVE EPS.  The first version of this block
+    #  tested `_refused` FIRST and unconditionally, on the reasoning that "on a row whose book
+    #  value the pass has disowned there is no number to be adverse ABOUT".  THAT WAS WRONG, and
+    #  wrong in the direction that rewards a loss-maker.  `bookValuePerShare` is the ONLY Graham
+    #  input any producer refuses; `epsTTM` is built from `netIncome` / `weightedAverageShsOut`,
+    #  which nothing in `nan_policy` refuses.  So on a refused row `_eps_ttm` is still a FINITE,
+    #  MEASURED, NEVER-REFUSED number -- and when it is <= 0 that is an established adverse fact
+    #  about the company that our own abstention on a different cell cannot unmake. ***
+    #
+    #  WHAT IT COST, and every flipped row was the wrong case.  `nan_policy.graham_adverse_mask`
+    #  feeds `window_verdict`'s `boundary_ok`, which decides what an ALL-NaN Stage-2 window
+    #  RESOLVES TO: adverse -> `BOUNDARY_LIMIT['grahamNumberToPrice'] = 0.0`, the metric FLOOR
+    #  and below every observed name; not adverse -> the column MEDIAN.  So relabelling moved a
+    #  loss-maker from the floor to neutral.  ("The ratio is NaN either way because `price` is
+    #  refused too" is true PER ROW and beside the point -- the boundary is what the NaN
+    #  resolves to.)  Stage 1 is unaffected; Stage 2 is the ranking surface.
+    #  MEASURED under the SHIPPED armed configuration (2026-08-29 CUR6K / 2026-08-11 CUR3K):
+    #      rows losing an adverse label     371 / 97 sources     44 / 21 sources
+    #      of those, `negative_eps`              100%                 100%
+    #      of those, `negative_bv`                 0                    0
+    #      of those, `epsTTM` finite and <= 0    100%                 100%
+    #      of those, `epsTTM` itself refused        0                    0
+    #  Disarmed the same measurement gives 228 / 46 and 22 / 10, so ARMING THE BAND RAISED THIS
+    #  EXPOSURE 1.6x in rows and 2.1x in sources -- the two changes compound, which is exactly
+    #  the kind of interaction a per-item review does not see.  (An independent review measured
+    #  383 / 100 on the same panel; the small difference is harness row-ordering, and every
+    #  qualitative fact above is identical in both.)
+    #
+    #  THE ORDER BELOW IS NARROWER THAN "TEST `_neg_eps` FIRST", DELIBERATELY.  Hoisting
+    #  `_neg_eps` above `_missing` as well would relabel an UNREFUSED row with a finite negative
+    #  EPS and an absent `bookValuePerShare` from `graham_missing_inputs` to
+    #  `graham_undefined_negative_eps` -- imposing the 0.0 floor on a VENDOR GAP, which is a
+    #  fresh punishment of exactly the kind the CEO ruled out.  So `_missing` keeps its
+    #  precedence on rows the pass did NOT touch, and only the refusal yields.  Net effect: the
+    #  pre-refusal stamp is BIT-IDENTICAL to its pre-Q-92 behaviour (asserted by
+    #  `test_input_sanity.test_the_reason_precedence_is_UNCHANGED_on_a_frame_with_no_refusals`).
+    #
+    #  On the FIRST call -- `stamp_frequency_and_graham`, before the refusal pass -- no frame
+    #  carries the stamp, so `refused_fields_mask` is all-False, `_refused_input` is empty and
+    #  every limb reduces to its pre-Q-92 form.
+    _refused_input = pd.Series(False, index=tempfund.index)
+    for _f in npol.GRAHAM_INPUT_FIELDS:
+        _refused_input = _refused_input | npol.refused_fields_mask(tempfund, _f).fillna(False)
+    #  `_missing` excludes the refused rows so that OUR abstention is never filed under the
+    #  VENDOR's gaps -- but it keeps its precedence everywhere else, which is what makes this
+    #  change inert on an unrefused frame.
+    _missing = (~_defined) & (~_refused_input) & (_eps_ttm.isna() | _bvps.isna())
+    #  the established, never-refused adverse fact -- it beats the refusal
+    _neg_eps = (~_defined) & (~_missing) & _eps_ttm.notna() & (_eps_ttm <= 0)
+    _refused = (~_defined) & (~_missing) & (~_neg_eps) & _refused_input
+    _neg_bv = ((~_defined) & (~_missing) & (~_neg_eps) & (~_refused) & (_bvps <= 0))
+    _reason[_missing.fillna(False).values] = 'graham_missing_inputs'
+    _reason[_neg_eps.fillna(False).values] = 'graham_undefined_negative_eps'
+    _reason[_refused.fillna(False).values] = npol.GRAHAM_REASON_INPUT_REFUSED
+    _reason[_neg_bv.fillna(False).values] = 'graham_undefined_negative_bv'
+    tempfund['grahamUndefinedReason'] = _reason.values
+    return tempfund
+
+
+def restamp_derived_after_refusal(tempfund, source_col='source', date_col='date'):
+    """Re-derive every field computed from a refusable raw cell.  Returns (frame, extra report).
+
+    CALLED IMMEDIATELY AFTER `nan_policy.refuse_impossible_cells`, and the two must stay
+    adjacent: everything between them would be reading a derived value the pass has disowned.
+
+    The returned frame carries the re-derived values and the `sanityRefusedFields` stamp for any
+    derived cell that went NaN; the returned report is those cells in the pass's own report
+    shape, for the caller to concatenate.  Recording them there is not bookkeeping -- it is what
+    keeps `nan_policy.refusal_restore_map` able to hand `data_quality` PASS 1 the pre-refusal
+    value, without which a blanked `price` SUPPRESSES a prefix deletion that would otherwise
+    have happened.
+
+    `rpy` is READ from the frame's own frequency stamp rather than re-classified.  Re-running
+    `rp.classify_source` here would be a second classification of one source -- the defect
+    `stamp_frequency_and_graham`'s "THE ONE CLASSIFICATION" note exists to prevent -- and it
+    would additionally be WRONG, because by this point `utils.setDatesToQuarterly` has snapped
+    the dates and a semi-annual filer can look quarterly once snapped.
+    """
+    if tempfund is None or not len(tempfund):
+        return tempfund, pd.DataFrame([], columns=npol._SANITY_REPORT_COLS)
+    _pre = tempfund[[c for c in DERIVED_FROM_REFUSABLE if c in tempfund.columns]].copy()
+    _freq = (tempfund[rp.FREQ_COLUMN].iloc[0]
+             if rp.FREQ_COLUMN in tempfund.columns and len(tempfund) else rp.UNKNOWN)
+    tempfund = stamp_price(tempfund)
+    tempfund = stamp_graham_and_epsTTM(tempfund, rp.rows_per_year(_freq))
+    extra = npol.record_derived_refusals(tempfund, _pre, DERIVED_FROM_REFUSABLE,
+                                         source_col=source_col, date_col=date_col)
+    return tempfund, extra
+
+
 def stamp_frequency_and_graham(tempfund, conflicts=None):
     """Stamp `reportingFrequency` and the in-pipeline `grahamNumber` (+ undefined reason).
 
@@ -771,45 +1021,11 @@ def stamp_frequency_and_graham(tempfund, conflicts=None):
     tempfund[rp.FREQ_CONFLICT_COLUMN] = rp.encode_conflict(_conf_t)
     if conflicts is not None:
         conflicts.extend(_conf_t)
-    _rpy = rp.rows_per_year(_freq_t)
-    _ni = pd.to_numeric(tempfund.get('netIncome'), errors='coerce')
-    _sh = pd.to_numeric(tempfund.get('weightedAverageShsOut'), errors='coerce')
-    _bvps = pd.to_numeric(tempfund.get('bookValuePerShare'), errors='coerce')
-    # tempfund is NEWEST-FIRST here (raw FMP order), so a forward-looking rolling sum on
-    # the reversed series gives each row the sum of ITSELF plus the (rpy-1) older rows.
-    _pair = pd.concat([_ni, _sh], axis=1)
-    _pair = _pair.where(_pair.notna().all(axis=1))       # aligned rows only
-    _ni_ttm = _pair.iloc[::-1, 0].rolling(int(_rpy)).sum().iloc[::-1]
-    _eps_ttm = _ni_ttm / _sh
-    _graham = np.sqrt(22.5 * _eps_ttm.where(_eps_ttm > 0)
-                      * _bvps.where(_bvps > 0))
-    tempfund['grahamNumber'] = _graham.replace([np.inf, -np.inf], np.nan).values
-    # EXPOSE the TTM EPS this function already computed (additive, 2026-07-29).  It is the
-    # canonical trailing-year EPS on this panel -- rpy-aware, one consistent share basis, and
-    # the SAME basis as `price` (marketCap/weightedAverageShsOut) -- so any consumer needing a
-    # trailing P/E must use THIS rather than re-deriving it.  The pick-log's entry valuation is
-    # the first such consumer; without this it would have had to duplicate the convention, and
-    # a second definition of trailing EPS is exactly how two parts of this pipeline end up
-    # disagreeing about the same company.  FMP's own `earningsYield` is NOT a substitute: it is
-    # computed against FMP's price, not the corrected one.
-    tempfund['epsTTM'] = _eps_ttm.replace([np.inf, -np.inf], np.nan).values
-    # WHY each undefined Graham row is undefined (ruling Q1.3, 2026-07-26).  Graham stays a
-    # NaN -> Stage-1 FAIL, but the fail now carries a REASON, per row, so the deferred CEO
-    # question -- should that Tier-S w=1.0 slot be cheapness, or the
-    # profitability AND asset-backing AND cheapness conjunction it actually is? -- is
-    # answerable from run incidence instead of by argument.  Order matters: missing inputs
-    # are reported as missing, not mislabelled as negative.
-    _reason = pd.Series('', index=tempfund.index, dtype=object)
-    _defined = _graham.notna()
-    _missing = (~_defined) & (_eps_ttm.isna() | _bvps.isna())
-    _neg_eps = (~_defined) & (~_missing) & (_eps_ttm <= 0)
-    _neg_bv = (~_defined) & (~_missing) & (~_neg_eps) & (_bvps <= 0)
-    _reason[_missing.fillna(False).values] = 'graham_missing_inputs'
-    _reason[_neg_eps.fillna(False).values] = 'graham_undefined_negative_eps'
-    _reason[_neg_bv.fillna(False).values] = 'graham_undefined_negative_bv'
-    tempfund['grahamUndefinedReason'] = _reason.values
-
-    return tempfund
+    #  THE GRAHAM / epsTTM DERIVATION LIVES IN `stamp_graham_and_epsTTM` (Q-92), because it has
+    #  to be runnable a SECOND time after `nan_policy.refuse_impossible_cells` blanks one of its
+    #  inputs.  Extracted with no behavioural change; the classification above stays here,
+    #  because it must happen exactly once and only this call site holds both raw signals.
+    return stamp_graham_and_epsTTM(tempfund, rp.rows_per_year(_freq_t))
 
 def getFsData_fmp(ticker, period, limit, baseurl, api_key,compyear, tickersfailed, lenfail,datefail,emptyfail,
                   dead_path=False, http_get=None):

@@ -871,7 +871,69 @@ EPS_MEAN_FLOOR_FRAC = 0.01
 EPS_MEAN_BASE_NQ = 28
 
 
-def eps_to_eps_mean(tempcdx, nq=EPS_MEAN_BASE_NQ, rpy=rp.DEFAULT_ROWS_PER_YEAR):
+#  ###################################################################################
+#  ##   WHY `EPStoEPSmean` IS NaN -- A PER-NAME REASON STAMP (Q-97, 2026-09-07)      ##
+#  ###################################################################################
+#  THE DEFECT.  `postBoRank.ADVERSE_ABSENCE_MULTIPLIER` charges an absent `EPStoEPSmean` at
+#  x2.0 on the CEO's 2026-09-01 ruling, because for THIS column absence usually IS the adverse
+#  fact: the metric is NaN because a recent quarter was a loss, and the median fill would
+#  otherwise score a loss-maker as typical.  But the gate that establishes "a recent quarter was
+#  a loss" is `all(eps.iloc[0:rpy] > 0)`, and `NaN > 0` is ALSO False -- so a single MISSING
+#  recent EPS, a vendor gap, fails the same gate and would be charged as though it were a loss.
+#  A second path is reason-blind for the same reason: the `den <= EPS_MEAN_FLOOR_FRAC * scale`
+#  floor returns NaN on a near-cancelling EPS series, which is arithmetic, not adversity.
+#  `postBoRank` recorded both as a KNOWN OPEN ITEM because `stage2_metrics.py` was outside the
+#  file scope of the change that added the multiplier.  This closes it.
+#
+#  INCIDENCE, MEASURED, so the size of the thing is known and not guessed.  Re-walking this
+#  function's own gates for every source:
+#      panel / pool                       computed  adverse-loss  vendor-gap  floor  refused
+#      CUR3K 2026-08-11 top-100 pool            91             7           0      0        2
+#      CUR3K 2026-08-11 universe (2,624)     1,260         1,323           0      2       39
+#      CUR6K 2026-08-29 top-100 pool            93             5           0      0        2
+#      CUR6K 2026-08-29 universe (4,934)     2,515         2,356           0      2       61
+#  The pool numbers reproduce `postBoRank`'s own 7-adverse / 2-gap split on the 08-11 panel
+#  independently, which is the check that this re-walk is walking the right gates.
+#  *** THE VENDOR-GAP PATH IS LATENT: 0 of 2,624 and 0 of 4,934.  So this fix changes NO score
+#  on either panel, and that is the honest headline.  What it changes is that the multiplier
+#  stops being reason-blind -- the defect was that NOTHING WOULD HAVE STOPPED IT, not that it
+#  was firing. ***  The FLOOR path is NOT latent: 2 sources per universe (AQN.TO and QNST on
+#  08-11; 039840.KQ and 0AAJ.L on 08-29).  Neither is in either top-100 today, so neither is
+#  charged today -- but they are live rows one pool boundary away from being charged 2.0x for
+#  arithmetic.
+#
+#  WHY AN OUT-PARAMETER AND NOT A SECOND FUNCTION.  A `reason_for_eps_to_eps_mean(tempcdx)`
+#  helper would have to re-walk the same five gates in the same order, and one fact computed in
+#  two places drifting apart is this repo's most-logged defect class.  The `reason=` list is the
+#  idiom `getData_fmp.fillPreReqdf` already uses for `conflicts=` and `fallbacks=`: default
+#  None collects nothing, so every existing caller -- including the offline reproduction -- is
+#  bit-identical and cannot even observe the change.
+EPS_MEAN_REASON_COMPUTED = ''
+EPS_MEAN_REASON_ADVERSE_LOSS = 'adverse-loss'
+EPS_MEAN_REASON_VENDOR_GAP = 'vendor-gap'
+EPS_MEAN_REASON_FLOOR = 'floor'
+EPS_MEAN_REASON_WINDOW_REFUSED = 'window-refused'
+EPS_MEAN_REASON_SHORT_HISTORY = 'short-history'
+EPS_MEAN_REASONS = (EPS_MEAN_REASON_ADVERSE_LOSS, EPS_MEAN_REASON_VENDOR_GAP,
+                    EPS_MEAN_REASON_FLOOR, EPS_MEAN_REASON_WINDOW_REFUSED,
+                    EPS_MEAN_REASON_SHORT_HISTORY)
+#  THE ONLY REASON THE MULTIPLIER MAY CHARGE.  One tuple, read by the charge site, so "which
+#  absences are adverse" is a single fact rather than a condition repeated downstream.
+#    * `vendor-gap` -- the CEO ruled this out explicitly ("do not double-charge a genuine
+#      vendor gap"), and it is the whole point of the stamp.
+#    * `floor` -- a near-cancelling mean EPS makes the ratio explode on arithmetic rather than
+#      on economics; that is a property of the DENOMINATOR, not of the company's earnings.
+#    * `window-refused` -- the NAME-LEVEL calendar-gap refusal (the company stopped filing).
+#      Such a name arrives at the ladder with a huge imputed-weight share and is EJECTED by the
+#      top rung rather than charged, so this entry is belt-and-braces; it is listed anyway
+#      because "the ladder happens to catch it first" is a property of the cut, not of the
+#      reason, and the cut is a CEO-tunable number.
+#    * `short-history` -- fewer rows than the positivity gate needs.  Absence of data.
+EPS_MEAN_ADVERSE_REASONS = (EPS_MEAN_REASON_ADVERSE_LOSS,)
+
+
+def eps_to_eps_mean(tempcdx, nq=EPS_MEAN_BASE_NQ, rpy=rp.DEFAULT_ROWS_PER_YEAR,
+                    reason=None):
     """Exponentially-weighted recent EPS vs its baseline-window mean, expressed as a
     FRACTION OF THAT MEAN (call site: postBoRank._compute_ticker_metrics).
 
@@ -923,6 +985,16 @@ def eps_to_eps_mean(tempcdx, nq=EPS_MEAN_BASE_NQ, rpy=rp.DEFAULT_ROWS_PER_YEAR):
     punish them again for it" rules out the second.  The column median is the neutral answer
     and it is what a NaN already gets.
     """
+    #  `reason`: optional LIST.  The reason this metric is NaN is appended to it (see the
+    #  EPS_MEAN_REASON_* block above for the vocabulary and the measured incidence).  Default
+    #  None = collect nothing, which keeps every existing caller bit-identical -- the same
+    #  out-parameter idiom `getData_fmp.fillPreReqdf` uses for `conflicts=`/`fallbacks=`.
+    #  A computed value appends nothing, so `reason == []` and "no reason recorded" are the
+    #  same statement: the metric is defined.
+    def _why(tag):
+        if reason is not None:
+            reason.append(tag)
+        return np.nan
     eps = tempcdx["netIncome"] / tempcdx["weightedAverageShsOut"]
     eps = eps.replace([np.inf, -np.inf], np.nan)
     #  POLICY GATE (added 2026-08-05 -- REVIEW FINDING).  This function did NOT go through the
@@ -940,7 +1012,7 @@ def eps_to_eps_mean(tempcdx, nq=EPS_MEAN_BASE_NQ, rpy=rp.DEFAULT_ROWS_PER_YEAR):
     #  has no trustworthy window for ANY windowed metric.
     _gate = _reduce(eps, 'EPStoEPSmean', rp.scale_window(nq, rpy), rpy, tempcdx=tempcdx)
     if pd.isna(_gate):
-        return np.nan
+        return _why(EPS_MEAN_REASON_WINDOW_REFUSED)
     # BASELINE TRUNCATION.  tempcdx is NEWEST-FIRST (postBoRank._sort_cdx_newest_first, and
     # the offline PIT loop sorts the same way), so head() keeps the MOST RECENT rows -- the
     # same end of the series the EWMA below reads via iloc[0:rpy].  Truncating by ROW (no
@@ -959,13 +1031,28 @@ def eps_to_eps_mean(tempcdx, nq=EPS_MEAN_BASE_NQ, rpy=rp.DEFAULT_ROWS_PER_YEAR):
     # The length guard is a no-op for the live top-100 pool (always >= 4 rows) but is
     # load-bearing for the offline survivorship-clean reproduction, whose dead-merged
     # universe includes short-history names -- without it the indexed access below raises.
+    #  ---- THE THREE GATES, EACH NAMING ITSELF (Q-97) -----------------------------------
+    #  `all(eps.iloc[0:_ny] > 0)` IS FALSE FOR TWO DIFFERENT FACTS -- a recent LOSS and a
+    #  recent MISSING quarter -- and the multiplier downstream charges only one of them.  The
+    #  gate is therefore SPLIT rather than merely annotated: the NaN test runs FIRST, so a
+    #  vendor gap can never be reported as a loss.  The arithmetic is unchanged; both branches
+    #  still return NaN, and the pass condition is still "the whole recent year is positive".
     _ny = int(rpy)
-    if len(eps) >= max(4, _ny) and all(eps.iloc[0:_ny] > 0):
+    if len(eps) < max(4, _ny):
+        return _why(EPS_MEAN_REASON_SHORT_HISTORY)
+    _head = eps.iloc[0:_ny]
+    if _head.isna().any():
+        return _why(EPS_MEAN_REASON_VENDOR_GAP)
+    if bool((_head > 0).all()):
         den = abs(epsmean)
         scale = eps.abs().mean()
         if (not np.isfinite(den) or not np.isfinite(scale)
                 or den <= EPS_MEAN_FLOOR_FRAC * scale):
-            return np.nan
+            #  ARITHMETIC, NOT ADVERSITY.  The mean of a swinging EPS series can cancel to
+            #  near zero with large |EPS| on both sides; the ratio then explodes on the
+            #  denominator.  Nothing about that is a fact about the company's earnings, so it
+            #  must not be charged as one -- the reviewer's second reason-blind path.
+            return _why(EPS_MEAN_REASON_FLOOR)
         # The exponential weighting spans the most recent YEAR: `rpy` terms with
         # geometric weights (1-a)^k, renormalised by their own sum so the weights still
         # total 1 whatever rpy is.  With rpy=4 `tw` and the four terms are unchanged, so a
@@ -974,7 +1061,9 @@ def eps_to_eps_mean(tempcdx, nq=EPS_MEAN_BASE_NQ, rpy=rp.DEFAULT_ROWS_PER_YEAR):
         _tw = a * sum(_w)
         raw = epsmean - (a / _tw) * sum(eps.iloc[k] * _w[k] for k in range(_ny))
         return raw / den
-    return np.nan
+    #  The remaining case: every recent EPS is PRESENT and at least one is <= 0.  That is the
+    #  loss the positivity gate exists for, and the only absence the multiplier may charge.
+    return _why(EPS_MEAN_REASON_ADVERSE_LOSS)
 
 
 def price_growth(tempcdx, nq, rpy=rp.DEFAULT_ROWS_PER_YEAR):

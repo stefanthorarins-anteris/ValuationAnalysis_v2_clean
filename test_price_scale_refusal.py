@@ -289,9 +289,21 @@ def test_there_is_exactly_one_definition_of_contaminated():
     assert 'PB_WIDE = npol.PRICE_SCALE_PB_WIDE' in src, (
         'price_scale_audit re-declared the widened band -- the audit can now name a different '
         'population than the refusal does in the 0.02-0.10 band.')
-    #  and the floor must stay BELOW the band, or the union collapses to one level and the
-    #  measured argument for the witness is silently gone.
-    assert npol.PRICE_SCALE_PB_ALARM < npol.PRICE_SCALE_PB_WIDE
+    #  THE FLOOR USED TO HAVE TO SIT STRICTLY BELOW THE BAND.  Since the band was DISARMED
+    #  (Q-76) the shipped edge IS the floor, so the invariant is `<=` with the strict form
+    #  conditional on the switch -- which keeps the check meaningful in BOTH configurations
+    #  instead of pinning whichever one happens to be current.
+    assert npol.PRICE_SCALE_PB_ALARM <= npol.PRICE_SCALE_PB_WIDE
+    if npol.PRICE_SCALE_WITNESS_BAND_ARMED:
+        assert npol.PRICE_SCALE_PB_ALARM < npol.PRICE_SCALE_PB_WIDE, (
+            'the band is ARMED but its edge is not above the floor, so arming it does nothing')
+        assert npol.PRICE_SCALE_PB_WIDE == npol.PRICE_SCALE_PB_WIDE_PROPOSED
+    else:
+        assert npol.PRICE_SCALE_PB_WIDE == npol.PRICE_SCALE_PB_ALARM, (
+            'the band is DISARMED but the edge the refusal uses is not the floor -- '
+            '`price_scale_audit` imports PB_WIDE, so the report and the refusal have drifted')
+        #  the PROPOSED edge is kept with its evidence, so it must still be a real number
+        assert npol.PRICE_SCALE_PB_WIDE_PROPOSED > npol.PRICE_SCALE_PB_ALARM
 
 
 def test_run_audit_says_what_was_refused_so_a_quiet_check_A_is_not_an_all_clear():
@@ -741,8 +753,22 @@ def test_the_refusal_stamp_SURVIVES_the_real_ingest_coercion():
         'A0 went blind after the ingest tail')
 
 
-def test_every_declared_STAMP_column_is_in_the_ingest_passthrough_list():
-    """THE TRAP, CLOSED FOR THE NEXT AUTHOR TOO.
+def test_every_declared_STAMP_column_SURVIVES_the_real_ingest_coercion():
+    """THE TRAP, CLOSED FOR THE NEXT AUTHOR TOO -- AND THIS TEST WAS ITSELF AN INSTANCE OF IT
+    UNTIL 2026-09-07 (review F-2, logged instance #35).
+
+    *** IT SCANNED `inspect.getsource(forceNumOnDf)` FOR THE CONSTANT'S NAME, INCLUDING
+    COMMENTS.  A reviewer deleted the load-bearing tuple entry, left the explanatory comment
+    that happens to name the constant, and the test PASSED -- while `forceNumOnDf` returned
+    `sanityRefusalLevel = [nan, nan]`.  So the disclosed claim that this guard "fails without
+    the passthrough entry" was false: it was a guard that read its target's PROSE.  Exactly the
+    defect class this file keeps logging, inside the guard written to prevent it. ***
+
+    IT NOW ASSERTS THE BEHAVIOUR -- every declared stamp column is put on a real frame, run
+    through the real `forceNumOnDf`, and required to come out as its original STRING.  A comment
+    cannot satisfy that.  The namespace derivation is kept as well, because it is what makes a
+    NEW stamp constant covered the day it is declared rather than the day someone remembers this
+    test -- but it is now the SECOND check, and it strips comments before it scans.
 
     `forceNumOnDf`'s passthrough list is hand-maintained and its own comment records that
     `reportedCurrency` was silently destroyed before someone noticed and added it.  This
@@ -762,10 +788,11 @@ def test_every_declared_STAMP_column_is_in_the_ingest_passthrough_list():
     declared, and the modules walked are named below rather than discovered.
     """
     import inspect
+    import io
+    import tokenize
     import getData_gen as gdg
     import reporting_period as rp
 
-    src = inspect.getsource(gdg.forceNumOnDf)
     declared = {}
     for mod in (npol, rp):
         for attr in dir(mod):
@@ -774,16 +801,45 @@ def test_every_declared_STAMP_column_is_in_the_ingest_passthrough_list():
             val = getattr(mod, attr)
             if isinstance(val, str) and val:
                 declared['%s.%s' % (mod.__name__, attr)] = val
-    assert len(declared) >= 3, (
+    assert len(declared) >= 4, (
         'the namespace walk found only %d stamp constant(s) -- it has stopped deriving and is '
         'no longer a guard: %s' % (len(declared), declared))
 
-    #  Either the literal appears in the tuple, or the constant is referenced by name.
+    #  ---- CHECK 1, THE BEHAVIOURAL ONE.  Run the REAL coercion. -------------------------
+    #  Two rows, because a one-row frame lets `pd.to_numeric` succeed on shapes it would not
+    #  otherwise, and a numeric-looking column beside the stamps so the function is really
+    #  doing its job rather than passing everything through.
+    frame = pd.DataFrame({'source': ['A', 'A'], 'date': ['2026-01-01', '2026-04-01'],
+                          'marketCap': ['1e6', '2e6']})
+    for label, col in declared.items():
+        frame[col] = ['a-stamp-value', '']
+    got = gdg.forceNumOnDf(frame)
+    #  the premise: the function IS coercing -- otherwise "the strings survived" is vacuous
+    assert str(got['marketCap'].dtype) != 'object', (
+        'forceNumOnDf stopped coercing, so this test proves nothing about the passthrough')
+    for label, col in declared.items():
+        assert col in got.columns, (label, col)
+        assert list(got[col]) == ['a-stamp-value', ''], (
+            'STAMP COLUMN %r (%s) does NOT survive `getData_gen.forceNumOnDf` -- it is coerced '
+            'to %r on every live fetch, silently destroying the field.  Add it to that '
+            "function's passthrough tuple." % (col, label, list(got[col])))
+
+    #  ---- CHECK 2, THE DERIVATION.  Kept, but COMMENT-BLIND. ----------------------------
+    #  A comment naming the constant is not a passthrough entry; scanning the raw source let
+    #  exactly that pass (F-2).  Tokenising and dropping COMMENT tokens is the same technique
+    #  `baseline_tools/test_published_columns` already uses for this hazard.
+    raw = inspect.getsource(gdg.forceNumOnDf)
+    code = ''.join(
+        tok.string if tok.type not in (tokenize.COMMENT,) else ''
+        for tok in tokenize.generate_tokens(io.StringIO(raw).readline))
+    assert '#' not in code or 'reporting currency code' not in code, (
+        'the comment strip is not working, so check 2 is reading prose again')
     missing = {k: v for k, v in declared.items()
-               if ("'%s'" % v) not in src and k.split('.')[-1] not in src}
+               if ("'%s'" % v) not in code and k.split('.')[-1] not in code}
     assert not missing, (
-        'a declared STAMP column is not preserved by `getData_gen.forceNumOnDf`, so it will '
-        'be coerced to all-NaN on every live fetch: %s' % missing)
+        'a declared STAMP column is not referenced in `getData_gen.forceNumOnDf`\'s CODE (a '
+        'comment mentioning it does not count), so a future edit to that tuple has no guard: %s'
+        % missing)
 def test_the_restoration_uses_the_ROWs_OWN_stamp_not_just_the_source_date_key(capsys):
     """`(source, date)` IS NOT UNIQUE on this panel -- 296 duplicate-key rows across 76
     sources on the 2026-08-11 CUR3K panel, AAPL among them.  A restore map keyed on it alone
@@ -1324,7 +1380,7 @@ def test_the_FLOOR_alone_refuses_a_majority_corrupt_source_the_witness_cannot_se
 
 
 def test_the_WITNESSED_BAND_catches_a_newest_row_break_no_other_guard_can_reach():
-    """WDH -- what the widening is FOR, and the strongest single case for it.
+    """WDH -- what the widening is FOR, and what the CEO's 2026-09-07 arm ruling is paying for.
 
     Shares fall 361.9M -> 36.1M (exactly 10x) on the source's NEWEST TWO rows while `price`
     stays 13.45 -> 13.29 and equity stays 5.1bn.  price/book lands at 0.093 and 0.079, so:
@@ -1334,9 +1390,19 @@ def test_the_WITNESSED_BAND_catches_a_newest_row_break_no_other_guard_can_reach(
         and both broken rows are adjacent;
       * `balance_sheet_identity` cannot see it -- the balance sheet is sound.
     A real ~$400M company whose current-period market cap is 10x too low, feeding 21.3% of the
-    Stage-1 gate.  Before this change nothing in the pipeline touched it.
+    Stage-1 gate.  The FLOOR ALONE touches nothing here, so this row is the whole of what the
+    band adds that no other guard in the module can reach.
 
-    CANNOT DETECT: whether 5.0 is the right witness factor.  This row is at 10.0x.
+    *** THIS TEST INVERTED TWICE ON 2026-09-07, AND THE SECOND FORM IS THE SHIPPED ONE.  It
+    asserted the refusal; then briefly asserted the ABSENCE of one, while the band was disarmed
+    on the AIG finding; then the CEO ruled to arm and accept AIG's false refusal, so it asserts
+    the refusal again.  Recorded rather than tidied away, because the cost of this coverage is
+    real and is pinned next door in
+    `test_AIG_is_a_KNOWN_FALSE_REFUSAL_the_CEO_ACCEPTED_and_it_stays_findable`. ***
+
+    CANNOT DETECT: whether arming is the right call.  That is an adjudication over 90 sources of
+    which six have been hand-checked, and the CEO made it on the evidence in `nan_policy`'s
+    measured block -- nothing here re-litigates it.
     """
     df = _frame(_WDH_NEWEST_ROW_BREAK)
     wr = npol.share_count_witness_ratio(df)
@@ -1345,7 +1411,9 @@ def test_the_WITNESSED_BAND_catches_a_newest_row_break_no_other_guard_can_reach(
     assert wr.iloc[:5].max() < 1.01, 'the sound rows must sit AT the median'
     hits = npol.price_scale_hits(df)
     assert sorted(hits['row']) == [5, 6], hits
-    #  the floor reaches NONE of it -- this is the coverage the widening bought
+    assert set(hits['level']) == {npol.PRICE_SCALE_LEVEL_WIDE_WITNESS}, hits['level'].tolist()
+    #  the floor reaches NONE of it -- this is the coverage the widening bought, and it is the
+    #  whole of what re-disarming would give up on this fixture
     assert not len(npol.price_scale_hits(df, pb_wide=npol.PRICE_SCALE_PB_ALARM))
     #  the spike rule reaches none of it either, and it is not close: the field is not one it
     #  looks at.  Stated as an assertion because "the spike rule would have caught it" is the
@@ -1364,6 +1432,333 @@ def test_the_WITNESSED_BAND_catches_a_newest_row_break_no_other_guard_can_reach(
     #  and the SOUND rows are untouched, so this is a row refusal and not a source refusal
     for r in range(5):
         assert out.at[r, 'marketCap'] == df.at[r, 'marketCap']
+
+
+#  AIG: nineteen verbatim rows from the 2026-08-29 CUR6K panel -- the nine the witnessed band
+#  refuses (2008-10 -> 2010-10) plus ten from 2019-2021.  IT IS A ROW SUBSET AND THE REASON IS
+#  ARITHMETIC: the signature depends on the SOURCE'S OWN MEDIAN share count, which over the full
+#  80-row history is 8.67e8.  Ten of the high-count rows are enough to put the fixture's median
+#  at 8.63e8 and so reproduce the real witness ratios (6.32-6.46 here against 6.35-6.50 on the
+#  full panel) and the real price/book (0.048-0.082).  Fewer rows would move the median and the
+#  fixture would stop being the case.
+#  AIG: twenty-one verbatim rows from the 2026-08-29 CUR6K panel -- the nine the witnessed band
+#  refuses (2008-10 -> 2010-10), the PRE-SPLIT row 2006-07 that proves the adjustment, and eleven
+#  from 2019-2021.  IT IS A ROW SUBSET AND THE REASON IS ARITHMETIC: the signature depends on the
+#  SOURCE'S OWN MEDIAN share count, which over the full 80-row history is 8.6734e8.  Eleven
+#  high-count rows against ten low-count ones put the fixture's median at 8.5277e8 and so
+#  reproduce the real witness ratios (6.243-6.542 here against 6.350-6.498 on the full panel) and
+#  the real price/book (0.0479-0.0816).  Change the low/high BALANCE and the median moves into the
+#  low group, the witness drops under 5.0 and the fixture silently stops being the case -- which
+#  is why the test below asserts the median and the ratios before it asserts anything else.
+_AIG_REAL_CORPORATE_ACTION = [
+    {'source': 'AIG', 'date': '2006-07-01', 'price': 1172.73, 'marketCap': 152865355500.0,
+     'bookValuePerShare': 785.9148446490219, 'earningsYield': 0.027632160250986366,
+     'weightedAverageShsOut': 130350000.0, 'totalStockholdersEquity': 96154000000.0},
+    {'source': 'AIG', 'date': '2008-10-01', 'price': 27.79, 'marketCap': 3709508049.0299997,
+     'bookValuePerShare': 455.52427105310056, 'earningsYield': -16.62188063350428,
+     'weightedAverageShsOut': 133483557.0, 'totalStockholdersEquity': 52710000000.0},
+    {'source': 'AIG', 'date': '2009-01-01', 'price': 17.7, 'marketCap': 2393975781.2999997,
+     'bookValuePerShare': 393.4038545237809, 'earningsYield': -1.8183141341706441,
+     'weightedAverageShsOut': 135252869.0, 'totalStockholdersEquity': 45759000000.0},
+    {'source': 'AIG', 'date': '2009-04-01', 'price': 20.53, 'marketCap': 2777334122.2000003,
+     'bookValuePerShare': 459.28593171554417, 'earningsYield': 0.6560247776586366,
+     'weightedAverageShsOut': 135281740.0, 'totalStockholdersEquity': 57958000000.0},
+    {'source': 'AIG', 'date': '2009-07-01', 'price': 39.04, 'marketCap': 5281871552.64,
+     'bookValuePerShare': 574.2685655587234, 'earningsYield': 0.08614370786290337,
+     'weightedAverageShsOut': 135293841.0, 'totalStockholdersEquity': 72712000000.0},
+    {'source': 'AIG', 'date': '2009-10-01', 'price': 26.53, 'marketCap': 3590169490.88,
+     'bookValuePerShare': 731.8313401844403, 'earningsYield': -2.4714710607785553,
+     'weightedAverageShsOut': 135324896.0, 'totalStockholdersEquity': 69824000000.0},
+    {'source': 'AIG', 'date': '2010-01-01', 'price': 30.21, 'marketCap': 4098248722.8,
+     'bookValuePerShare': 764.1162364251222, 'earningsYield': 0.4350638823067383,
+     'weightedAverageShsOut': 135658680.0, 'totalStockholdersEquity': 75001000000.0},
+    {'source': 'AIG', 'date': '2010-04-01', 'price': 30.48, 'marketCap': 4134876566.4,
+     'bookValuePerShare': 771.3992204553368, 'earningsYield': -0.6423408189697006,
+     'weightedAverageShsOut': 135658680.0, 'totalStockholdersEquity': 75470000000.0},
+    {'source': 'AIG', 'date': '2010-07-01', 'price': 34.6, 'marketCap': 4701417725.0,
+     'bookValuePerShare': 814.9890573699234, 'earningsYield': -0.535370423822529,
+     'weightedAverageShsOut': 135879125.0, 'totalStockholdersEquity': 80842000000.0},
+    {'source': 'AIG', 'date': '2010-10-01', 'price': 50.99, 'marketCap': 6964512185.56,
+     'bookValuePerShare': 832.2458365451108, 'earningsYield': 1.5871894119043992,
+     'weightedAverageShsOut': 136585844.0, 'totalStockholdersEquity': 85319000000.0},
+    {'source': 'AIG', 'date': '2019-01-01', 'price': 43.99, 'marketCap': 38508101865.16,
+     'bookValuePerShare': 70.93237364865506, 'earningsYield': 0.016983439025118584,
+     'weightedAverageShsOut': 875383084.0, 'totalStockholdersEquity': 60787000000.0},
+    {'source': 'AIG', 'date': '2019-04-01', 'price': 53.84, 'marketCap': 47184454474.560005,
+     'bookValuePerShare': 75.42935993715733, 'earningsYield': 0.023503503693105724,
+     'weightedAverageShsOut': 876382884.0, 'totalStockholdersEquity': 64539000000.0},
+    {'source': 'AIG', 'date': '2019-07-01', 'price': 55.7, 'marketCap': 48849428871.5,
+     'bookValuePerShare': 76.90338631966578, 'earningsYield': 0.01342902087403374,
+     'weightedAverageShsOut': 877009495.0, 'totalStockholdersEquity': 65603000000.0},
+    {'source': 'AIG', 'date': '2019-10-01', 'price': 51.33, 'marketCap': 46115156214.21,
+     'bookValuePerShare': 75.0518526690692, 'earningsYield': 0.020145220709753046,
+     'weightedAverageShsOut': 898405537.0, 'totalStockholdersEquity': 65675000000.0},
+    {'source': 'AIG', 'date': '2020-01-01', 'price': 24.25, 'marketCap': 21199680527.5,
+     'bookValuePerShare': 70.7412900894716, 'earningsYield': 0.08250124324898273,
+     'weightedAverageShsOut': 874213630.0, 'totalStockholdersEquity': 60173000000.0},
+    {'source': 'AIG', 'date': '2020-04-01', 'price': 31.180000000000003, 'marketCap': 27032071749.9,
+     'bookValuePerShare': 72.45708942035661, 'earningsYield': -0.29328125766125673,
+     'weightedAverageShsOut': 866968305.0, 'totalStockholdersEquity': 62234000000.0},
+    {'source': 'AIG', 'date': '2020-07-01', 'price': 27.53, 'marketCap': 23888147369.24,
+     'bookValuePerShare': 74.45661995079139, 'earningsYield': 0.012056188181878362,
+     'weightedAverageShsOut': 867713308.0, 'totalStockholdersEquity': 64108000000.0},
+    {'source': 'AIG', 'date': '2020-10-01', 'price': 37.86, 'marketCap': 32912056079.88,
+     'bookValuePerShare': 77.30158619762769, 'earningsYield': -0.0016103521418219839,
+     'weightedAverageShsOut': 869309458.0, 'totalStockholdersEquity': 66362000000.0},
+    {'source': 'AIG', 'date': '2021-01-01', 'price': 46.21, 'marketCap': 40115135238.49,
+     'bookValuePerShare': 73.21694374301597, 'earningsYield': 0.09662188540451493,
+     'weightedAverageShsOut': 868105069.0, 'totalStockholdersEquity': 62679000000.0},
+    {'source': 'AIG', 'date': '2021-04-01', 'price': 47.6, 'marketCap': 41075512315.6,
+     'bookValuePerShare': 77.53575355383802, 'earningsYield': 0.0024101951362004307,
+     'weightedAverageShsOut': 862930931.0, 'totalStockholdersEquity': 66083000000.0},
+    {'source': 'AIG', 'date': '2021-07-01', 'price': 54.89, 'marketCap': 46808285286.07,
+     'bookValuePerShare': 76.99539703225459, 'earningsYield': 0.035613353273081634,
+     'weightedAverageShsOut': 852765263.0, 'totalStockholdersEquity': 64863000000.0},
+]
+
+
+def test_AIG_is_a_KNOWN_FALSE_REFUSAL_the_CEO_ACCEPTED_and_it_stays_findable():
+    """*** THE RULE'S KNOWN, MEASURED, CEO-ACCEPTED FALSE REFUSAL (Q-76).  A CONJUNCTION OF TWO
+    TRUE FACTS CONCLUDING CORRUPTION. ***
+
+    THIS TEST ASSERTS BOTH HALVES ON PURPOSE: that the shipped rule DOES refuse these nine rows,
+    and that every piece of evidence saying it should not still holds.  A suite that only pinned
+    the refusal would let the counter-example rot into a passing test nobody reads; a suite that
+    pinned only the evidence would be red.  So the accepted cost stays VISIBLE and stays
+    CHECKED -- if the evidence below stops holding, the ruling was taken on a wrong measurement
+    and this goes red naming which premise moved.
+
+    Nine real rows, 2008-10 -> 2010-10: marketCap $2.39-6.96bn against equity $45.8-85.3bn, so
+    price/book 0.048-0.082 -- above the floor, inside the proposed band -- with a share-count
+    witness at 6.32-6.46x.  Neither number is wrong:
+      * the ~1.35e8 share count is FMP's SPLIT-ADJUSTED count and it is correct; AIG did a 1:20
+        reverse split in June 2009.  The gap to the source's own median is created by the
+        JANUARY 2011 Treasury conversion, which took the count to 1.56e9 in one quarter -- a
+        genuine corporate action twelve quarters AFTER the rows the band refuses.  Asserted
+        below from the fixture rather than asserted from history.
+      * a post-bailout common trading at 5-8% of book is a REAL valuation.
+    A refused row scores as a FAIL on 21.3% of the Stage-1 gate, so the band marks a real
+    deep-discount-to-book name down -- which is the exact shape this filter exists to FIND.  The
+    CEO was shown that argument in full on 2026-09-07 and RULED TO ARM ANYWAY, choosing the
+    coverage (WDH, MTVA's siblings) over this cost.  The argument is not withdrawn; it is paid.
+
+    WHAT WOULD REOPEN IT, so this is an accepted risk and not a closed question: an AIG-shaped
+    name landing in a band the CEO actually reads.  The `wide-band + witness` level token in
+    `InputSanityRefusals_<date>.csv` (Q-74) names every such row, so after the band's first live
+    fetch the check is a join against that run's own `postRank`.
+
+    CANNOT DETECT: how many of the other 89 band-only sources are AIG-shaped.  Only six of the
+    ninety have ever been hand-adjudicated; 21 carry over $1bn of median book equity and 28 have
+    a witness that never exceeds 10x -- which BOUNDS where the shape can hide, not how often it
+    does.  The rate is unmeasured and `nan_policy` says so.
+    """
+    df = _frame(_AIG_REAL_CORPORATE_ACTION)
+    mcap = pd.to_numeric(df['marketCap'])
+    eq = pd.to_numeric(df['totalStockholdersEquity'])
+    sh = pd.to_numeric(df['weightedAverageShsOut'])
+    pb = mcap / eq
+    wr = npol.share_count_witness_ratio(df)
+
+    #  --- the premise, so a fixture drift cannot make this test vacuous ---------------------
+    #  ROWS 1..9 are the refused block; row 0 is the PRE-SPLIT row and rows 10..20 set the median.
+    _blk = slice(1, 10)
+    assert float(sh.median()) == pytest.approx(8.52765e8, rel=1e-4), (
+        "the fixture median moved, so the witness ratios below are no longer the panel's")
+    assert (pb.iloc[_blk] > npol.PRICE_SCALE_PB_ALARM).all(), pb.tolist()
+    assert (pb.iloc[_blk] < npol.PRICE_SCALE_PB_WIDE_PROPOSED).all(), pb.tolist()
+    assert (wr.iloc[_blk] >= npol.PRICE_SCALE_WITNESS_FACTOR).all(), wr.tolist()
+    #  the share count is FLAT across all nine -- there is no break INSIDE the refused block,
+    #  which is what makes "vendor break" the wrong reading of it
+    assert float(sh.iloc[_blk].max() / sh.iloc[_blk].min()) == pytest.approx(1.0232, abs=5e-4)
+    #  and the JUMP is one quarter wide and eleven-fold, i.e. a corporate action and not a drift
+    assert float(sh.iloc[10] / sh.iloc[9]) == pytest.approx(6.41, abs=0.05)
+
+    #  *** THE EVIDENCE THAT SETTLES IT: THE SERIES IS CONSISTENTLY SPLIT-ADJUSTED ABOUT THE
+    #  1-FOR-20.  The pre-split row (2006-07) carries shares x 20 = AIG's real pre-split count
+    #  and price / 20 = its real 2006 price, while the refused block needs NO multiplier because
+    #  it is already post-split.  That is a property of the VENDOR'S CONVENTION, checkable
+    #  without leaving the frame, and it is what makes "the share count is correct" a measurement
+    #  rather than an appeal to history. ***
+    px = pd.to_numeric(df['price'])
+    assert float(sh.iloc[0] * 20) == pytest.approx(2.607e9, rel=1e-3), (
+        "pre-split shares x 20 no longer land on AIG's real ~2.6bn count")
+    assert float(px.iloc[0] / 20) == pytest.approx(58.64, abs=0.01), (
+        "pre-split price / 20 no longer lands on AIG's real ~$59 2006 price")
+
+    #  *** NOT ASSERTED, AND DELIBERATELY SO: `marketCap == price x shares`.  The first version
+    #  of this test asserted that "reconciles to 0.1%" as support.  IT IS A TAUTOLOGY -- `price`
+    #  IS `marketCap / weightedAverageShsOut` (`getData_fmp.stamp_price`), so the residual is
+    #  exactly 0.0 by construction and proves nothing about the vendor.  It is the same tautology
+    #  `price_scale_hits`' own docstring deletes; it is not re-added here. ***
+
+    #  --- THE ACCEPTED COST, ASSERTED SO IT CANNOT GO QUIET -----------------------------------
+    #  The shipped rule refuses all nine, and it is the WITNESSED BAND that does it -- the floor
+    #  reaches none of them, so this is entirely the CEO's 2026-09-07 ruling and not a
+    #  pre-existing behaviour that happens to include AIG.
+    hits = npol.price_scale_hits(df)
+    assert sorted(hits['row']) == list(range(1, 10)), (
+        'AIG is no longer refused on all nine rows.  If the band has been DISARMED, this test '
+        'and the Q-76 block in nan_policy both need re-pointing (the flag is '
+        '`PRICE_SCALE_WITNESS_BAND_ARMED`); if the rule changed some other way, the accepted '
+        'cost has moved and the CEO ruling was taken against a different measurement: %s'
+        % hits.to_dict('records'))
+    assert set(hits['level']) == {npol.PRICE_SCALE_LEVEL_WIDE_WITNESS}, hits['level'].tolist()
+    assert not len(npol.price_scale_hits(df, pb_wide=npol.PRICE_SCALE_PB_ALARM)), (
+        'the FLOOR now reaches AIG, so this is no longer a witnessed-band cost and the floor '
+        "own 0.02 derivation needs re-arguing")
+    #  and the four cells really do go, i.e. the FAIL is real and not a report entry
+    out, _ = npol.refuse_impossible_cells(df, verbose=False)
+    for r in range(1, 10):
+        for f in npol.PRICE_SCALE_REFUSE:
+            assert pd.isna(out.at[r, f]), (f, r)
+    #  the balance sheet and the witness field are untouched, so what is lost is the cap side
+    assert out['totalStockholdersEquity'].notna().all()
+    assert out[npol.PRICE_SCALE_WITNESS_FIELD].equals(df[npol.PRICE_SCALE_WITNESS_FIELD])
+    #  the PRE-SPLIT row is NOT refused -- its price/book is 1.59, so it is outside the band and
+    #  the fixture is not simply refusing the whole source
+    assert not pd.isna(out.at[0, 'marketCap'])
+
+
+#  ENH.OL: twenty verbatim rows from the 2026-08-29 CUR6K panel -- the NINE 2015-04 -> 2017-04
+#  rows whose share count is 35,133-41,582 against a real median of 32,632,937, plus eleven
+#  sound 2019-2021 rows.  A row subset for the same arithmetic reason as the AIG fixture; the
+#  fixture's own median is 2.51e7 rather than the full history's 3.26e7, so the witness ratios
+#  read 604-715x here against 788-929x on the panel.  Same order, same conclusion.
+_ENH_RAGGED_SHARE_COUNT_BREAK = [
+    {'source': 'ENH.OL', 'date': '2015-04-01', 'price': 563.6841215, 'marketCap': 23348359.996651497,
+     'bookValuePerShare': 918.7368726008547, 'earningsYield': -0.7208643349003448,
+     'weightedAverageShsOut': 41421.0, 'totalStockholdersEquity': 38055000.0},
+    {'source': 'ENH.OL', 'date': '2015-07-01', 'price': 296.1976363, 'marketCap': 12185866.9550183,
+     'bookValuePerShare': 884.8836926666829, 'earningsYield': -0.1399161837474238,
+     'weightedAverageShsOut': 41141.0, 'totalStockholdersEquity': 36405000.0},
+    {'source': 'ENH.OL', 'date': '2015-10-01', 'price': 109.30849199999999, 'marketCap': 4529088.057527999,
+     'bookValuePerShare': 723.4638219819471, 'earningsYield': -1.4181662883158224,
+     'weightedAverageShsOut': 41434.0, 'totalStockholdersEquity': 29976000.0},
+    {'source': 'ENH.OL', 'date': '2016-01-01', 'price': 98.62508520000002, 'marketCap': 4061282.3834508006,
+     'bookValuePerShare': 771.6068870055125, 'earningsYield': 0.4427173070571544,
+     'weightedAverageShsOut': 41179.0, 'totalStockholdersEquity': 31774000.0},
+    {'source': 'ENH.OL', 'date': '2016-04-01', 'price': 72.21207980000001, 'marketCap': 2537026.9996134005,
+     'bookValuePerShare': 906.5835539236615, 'earningsYield': 0.03074464718423803,
+     'weightedAverageShsOut': 35133.0, 'totalStockholdersEquity': 31851000.0},
+    {'source': 'ENH.OL', 'date': '2016-07-01', 'price': 67.4249528, 'marketCap': 2803664.3873296,
+     'bookValuePerShare': 694.4831898417584, 'earningsYield': -1.0646780739841393,
+     'weightedAverageShsOut': 41582.0, 'totalStockholdersEquity': 28878000.0},
+    {'source': 'ENH.OL', 'date': '2016-10-01', 'price': 127.91567520000002, 'marketCap': 5298395.182459201,
+     'bookValuePerShare': 532.7973733130538, 'earningsYield': -1.2830300054826738,
+     'weightedAverageShsOut': 41421.0, 'totalStockholdersEquity': 22069000.0},
+    {'source': 'ENH.OL', 'date': '2017-01-01', 'price': 69.19489920000001, 'marketCap': 2866121.9197632005,
+     'bookValuePerShare': 347.57731585427683, 'earningsYield': -2.676787734359138,
+     'weightedAverageShsOut': 41421.0, 'totalStockholdersEquity': 14397000.0},
+    {'source': 'ENH.OL', 'date': '2017-04-01', 'price': 24.7628848, 'marketCap': 1025901.5543792,
+     'bookValuePerShare': 78.13367447922953, 'earningsYield': -10.878236759036017,
+     'weightedAverageShsOut': 41429.0, 'totalStockholdersEquity': 3237000.0},
+    {'source': 'ENH.OL', 'date': '2019-04-01', 'price': 1.8798258, 'marketCap': 63457099.0673232,
+     'bookValuePerShare': 1.7943292429898192, 'earningsYield': -0.10339268728687508,
+     'weightedAverageShsOut': 33756904.0, 'totalStockholdersEquity': 60571000.0},
+    {'source': 'ENH.OL', 'date': '2019-07-01', 'price': 1.0367008, 'marketCap': 34092131.8087744,
+     'bookValuePerShare': 1.7871555542067563, 'earningsYield': -0.14842134332877627,
+     'weightedAverageShsOut': 32885218.0, 'totalStockholdersEquity': 58771000.0},
+    {'source': 'ENH.OL', 'date': '2019-10-01', 'price': 0.8904634, 'marketCap': 29629434.1122316,
+     'bookValuePerShare': 1.4148510493453572, 'earningsYield': -0.38100626415067723,
+     'weightedAverageShsOut': 33274174.0, 'totalStockholdersEquity': 47078000.0},
+    {'source': 'ENH.OL', 'date': '2020-01-01', 'price': 0.2586627, 'marketCap': 8606787.6871098,
+     'bookValuePerShare': 1.4067065947301953, 'earningsYield': -0.03880658058990168,
+     'weightedAverageShsOut': 33274174.0, 'totalStockholdersEquity': 46807000.0},
+    {'source': 'ENH.OL', 'date': '2020-04-01', 'price': 0.3221649, 'marketCap': 10513186.8853113,
+     'bookValuePerShare': 1.256184817198648, 'earningsYield': -0.553019751615292,
+     'weightedAverageShsOut': 32632937.0, 'totalStockholdersEquity': 40993000.0},
+    {'source': 'ENH.OL', 'date': '2020-07-01', 'price': 0.28485940000000004, 'marketCap': 8273078.974895001,
+     'bookValuePerShare': 1.270303097080417, 'earningsYield': -0.4700789164229341,
+     'weightedAverageShsOut': 29042675.0, 'totalStockholdersEquity': 36893000.0},
+    {'source': 'ENH.OL', 'date': '2020-10-01', 'price': 0.903185, 'marketCap': 19875509.883255,
+     'bookValuePerShare': 1.6352341356727655, 'earningsYield': -0.23878632688555462,
+     'weightedAverageShsOut': 22006023.0, 'totalStockholdersEquity': 35223000.0},
+    {'source': 'ENH.OL', 'date': '2021-01-01', 'price': 0.66576, 'marketCap': 18803230.11456,
+     'bookValuePerShare': 1.2213535153312352, 'earningsYield': -0.10056782736151978,
+     'weightedAverageShsOut': 28243256.0, 'totalStockholdersEquity': 33073000.0},
+    {'source': 'ENH.OL', 'date': '2021-04-01', 'price': 0.5210196, 'marketCap': 15449289.3308076,
+     'bookValuePerShare': 1.175029123637433, 'earningsYield': 0.09515000777858801,
+     'weightedAverageShsOut': 29652031.0, 'totalStockholdersEquity': 33564000.0},
+    {'source': 'ENH.OL', 'date': '2021-07-01', 'price': 0.49228819999999995, 'marketCap': 14663155.530774798,
+     'bookValuePerShare': 1.0963980920517802, 'earningsYield': -0.15051330495458384,
+     'weightedAverageShsOut': 29785714.0, 'totalStockholdersEquity': 31500000.0},
+    {'source': 'ENH.OL', 'date': '2021-10-01', 'price': 0.3862166000000001, 'marketCap': 17427430.073869202,
+     'bookValuePerShare': 0.6281432927287361, 'earningsYield': -0.49186827682946266,
+     'weightedAverageShsOut': 45123462.0, 'totalStockholdersEquity': 27414000.0},
+]
+
+
+def test_the_band_refuses_TWO_of_NINE_identically_broken_rows_and_the_WRONG_LEG():
+    """ENH.OL -- the band is a pb-driven slice through a share-count-driven population (Q-76).
+
+    IT IS `postRank` RANK 93 OF 97 on the 08-29 and 09-01 CUR6K panels (AggScore -0.4732), i.e.
+    inside the 100-name pool the CEO's list is drawn FROM but four names above the cut and
+    nowhere near the top-20 he reads.  This is stated precisely because the figure reached this
+    work as "rank 32", which does not reproduce from any ranked frame on either panel -- rank 7
+    exists only in `postScoreMetric`, the UNSORTED Stage-2 metric frame, where it is a row
+    position and not a rank.  The raggedness below is a defect either way; the proximity to the
+    picks was overstated.
+
+    Nine consecutive rows carry a share count ~600-930x off the source's own median.  They are
+    corrupt by any reading: `bookValuePerShare` runs 78-919 on those rows against 0.6-1.8 on
+    every sound row, and `price` reaches 563.68.  The band reaches exactly TWO of them --
+    2016-04 (pb 0.0797) and 2016-07 (pb 0.0971) -- because those are the two rows where
+    price/book happens to fall under the proposed edge.  The other seven sit at pb 0.128-0.614
+    and stay in the panel and in the pool median, carrying their 500-900x book values with them.
+
+    TWO DEFECTS, PINNED SEPARATELY:
+      (a) RAGGEDNESS.  Selecting rows of ONE uniform break by a quantity that is not the
+          evidence is arbitrary.  It is the same failure the ramp note records for URU.L -- six
+          indistinguishable siblings, one refused because its ratio crossed a cut -- here on a
+          break nobody disputes.
+      (b) THE WRONG LEG.  The corrupt cell is `weightedAverageShsOut`.  The rule refuses
+          `marketCap`, `price`, `bookValuePerShare` and `earningsYield` and by design NEVER
+          refuses the share count, so even on the two rows it does reach it blanks a market cap
+          that is plausible for the name (1.0-23M NOK) and leaves the cell that is wrong.  This
+          is the ALMDG.PA wrong-leg problem on a name near the picks.
+    Neither is fixed here.  Both are why the band is disarmed rather than re-tuned, and the
+    share-count-scale candidate that would address (b) has NO density argument -- see the
+    measured witness-ratio distribution in `nan_policy`.
+
+    CANNOT DETECT: whether refusing the share count would be safe.  That needs a sample
+    adjudication nobody has done.
+    """
+    df = _frame(_ENH_RAGGED_SHARE_COUNT_BREAK)
+    wr = npol.share_count_witness_ratio(df)
+    pb = (pd.to_numeric(df['marketCap']) / pd.to_numeric(df['totalStockholdersEquity']))
+    bvps = pd.to_numeric(df['bookValuePerShare'])
+
+    #  the premise: nine rows, one break, no ambiguity about which cell is wrong
+    assert (wr.iloc[:9] > 500).all(), wr.tolist()
+    assert (wr.iloc[9:] < 2.0).all(), wr.tolist()
+    assert bvps.iloc[:9].min() > 40 * bvps.iloc[9:].max(), (
+        'the fixture no longer shows the per-share blow-up that identifies the leg')
+
+    #  (a) RAGGEDNESS: the band reaches two of the nine, and it is pb -- not the evidence --
+    #      that picks them.
+    armed = npol.price_scale_hits(df, pb_wide=npol.PRICE_SCALE_PB_WIDE_PROPOSED)
+    assert sorted(armed['row']) == [4, 5], armed
+    reached = set(armed['row'])
+    for r in range(9):
+        assert (r in reached) == bool(pb.iloc[r] < npol.PRICE_SCALE_PB_WIDE_PROPOSED), (
+            'row %d: refusal no longer tracks price/book alone, which would change the '
+            'raggedness argument' % r)
+
+    #  (b) THE WRONG LEG: on the two rows it DOES reach, the corrupt cell SURVIVES and the cap
+    #      side is blanked instead.
+    out, _ = npol.refuse_impossible_cells(df, verbose=False)
+    assert out[npol.PRICE_SCALE_WITNESS_FIELD].equals(
+        df[npol.PRICE_SCALE_WITNESS_FIELD]), (
+        'the witness field must never be refused -- and it is the leg the evidence indicts here')
+    for r in (4, 5):
+        assert pd.isna(out.at[r, 'marketCap']), r
+        assert not pd.isna(out.at[r, npol.PRICE_SCALE_WITNESS_FIELD]), r
+
+    #  and SEVEN equally-broken rows keep every cell, including the ~600x-inflated book value
+    #  that then enters the panel and the pool median.  That is the raggedness, live.
+    for r in (0, 1, 2, 3, 6, 7, 8):
+        assert not pd.isna(out.at[r, 'bookValuePerShare']), r
+        assert float(out.at[r, 'bookValuePerShare']) > 40 * float(bvps.iloc[9:].max()), r
 
 
 def test_a_row_inside_the_WIDENED_BAND_with_no_witness_is_LEFT_ALONE():
@@ -1386,11 +1781,19 @@ def test_a_row_inside_the_WIDENED_BAND_with_no_witness_is_LEFT_ALONE():
     pb = (pd.to_numeric(df['marketCap']) / pd.to_numeric(df['totalStockholdersEquity']))
     #  the premise: EVERY row is in the band and above the floor, so the witness is the
     #  only thing standing between this name and five invented FAILs
-    in_band = (pb >= npol.PRICE_SCALE_PB_ALARM) & (pb < npol.PRICE_SCALE_PB_WIDE)
+    #  MEASURED AGAINST THE **PROPOSED** EDGE (Q-76): the band is disarmed, so
+    #  `PRICE_SCALE_PB_WIDE` is the floor and this premise would be vacuously empty against it.
+    #  The witness requirement is a property of the MECHANISM and stays worth pinning whether
+    #  or not the mechanism is armed -- pinning it against the shipped edge would silently turn
+    #  this over-refusal guard into a test of nothing.
+    in_band = (pb >= npol.PRICE_SCALE_PB_ALARM) & (pb < npol.PRICE_SCALE_PB_WIDE_PROPOSED)
     assert int(in_band.sum()) == len(df), pb.tolist()
     wr = npol.share_count_witness_ratio(df)
     assert wr.max() < npol.PRICE_SCALE_WITNESS_FACTOR, wr.tolist()
     assert not len(npol.price_scale_hits(df)), npol.price_scale_hits(df)
+    assert not len(npol.price_scale_hits(df, pb_wide=npol.PRICE_SCALE_PB_WIDE_PROPOSED)), (
+        'the witness is no longer a requirement of the band -- ARMED, this frame would take '
+        'five invented Stage-1 FAILs on no evidence at all')
     #  the unconditional band, evaluated here rather than described: it takes all five
     assert int(in_band.sum()) == 5
     out, _ = npol.refuse_impossible_cells(df, verbose=False)
@@ -1399,27 +1802,39 @@ def test_a_row_inside_the_WIDENED_BAND_with_no_witness_is_LEFT_ALONE():
         npol.SANITY_REFUSED_COLUMN].fillna('').eq('').all()
 
 
-def test_the_shipped_rule_is_a_SUPERSET_of_the_floor_never_a_replacement_for_it():
-    """The structural property the widening had to have, on one mixed frame.
+def test_the_band_can_only_ever_ADD_rows_to_the_floor_never_replace_them():
+    """The structural property the widening had to have, on one mixed frame -- and the
+    property that must hold in BOTH configurations.
 
     A conjunction cannot be a superset of its own conjunct.  That is the whole reason the
-    ruled form could not ship, and it is checkable without any threshold: refusing with the
-    band collapsed onto the floor must yield a SUBSET of refusing with the band open.
+    CEO-ruled form could not ship.  Checkable without any threshold: the floor's refusals must
+    be a SUBSET of the armed rule's, and the SHIPPED rule must equal the floor exactly while
+    the band is disarmed.
 
-    CANNOT DETECT: whether the rows the band ADDS are the right ones.  That is adjudication,
-    not a property, and it lives in `nan_policy`'s measured table.
+    CANNOT DETECT: whether the rows the band ADDS are the right ones.  On this frame they are
+    WDH's, which are genuine; on the real panel they include AIG's, which are not.  That is
+    adjudication, not a property -- see `nan_policy`'s measured block.
     """
     df = _frame(_QBY0_MAJORITY_CORRUPT + _WDH_NEWEST_ROW_BREAK + _CHLL_IN_BAND_NO_WITNESS)
-    union = set(npol.price_scale_hits(df)['row'])
+    shipped = set(npol.price_scale_hits(df)['row'])
     floor = set(npol.price_scale_hits(df, pb_wide=npol.PRICE_SCALE_PB_ALARM)['row'])
-    assert floor and union, (floor, union)
-    assert floor < union, (
+    armed = set(npol.price_scale_hits(df, pb_wide=npol.PRICE_SCALE_PB_WIDE_PROPOSED)['row'])
+    assert floor and armed, (floor, armed)
+    #  the MECHANISM: arming can only ADD
+    assert floor < armed, (
         'the widened rule is no longer a strict superset of the floor -- it has become a '
         'REPLACEMENT for it, which is exactly the defect that made the conjunction '
-        'un-shippable: floor=%s union=%s' % (sorted(floor), sorted(union)))
-    #  and the three sources are doing three different jobs on the same frame
-    got = {str(df.at[r, 'source']) for r in union}
-    assert got == {'QBY0.DE', 'WDH'}, got
+        'un-shippable: floor=%s armed=%s' % (sorted(floor), sorted(armed)))
+    #  the SHIPPED configuration: exactly the floor, nothing more
+    if npol.PRICE_SCALE_WITNESS_BAND_ARMED:
+        assert shipped == armed
+    else:
+        assert shipped == floor, (
+            'the band is disarmed but the shipped rule is not the floor: shipped=%s floor=%s'
+            % (sorted(shipped), sorted(floor)))
+    #  and the frame really does hold rows only the band can reach, or this proves nothing
+    got = {str(df.at[r, 'source']) for r in armed - floor}
+    assert got == {'WDH'}, got
 
 
 def test_the_WITNESS_FIELD_is_refused_by_no_producer_in_this_module():
@@ -1706,3 +2121,210 @@ def test_the_coupling_guard_does_not_change_which_sources_are_EJECTED():
         assert oldest < d < newest, (
             'the coupling guard dropped a hit on an ENDPOINT row (%s); the spike rule cannot '
             'fire there, so this can only mean the guard stopped keying on spike hits' % d)
+
+
+# --------------------------------------------------------------------------- #
+#  Q-74 -- THE REFUSAL SAYS WHICH LEVEL FIRED AND WHETHER A WITNESS AGREED    #
+# --------------------------------------------------------------------------- #
+#  THE CASE.  SEA1.OL 2020-04 / 2020-10 / 2021-01 are refused by the FLOOR alone and their
+#  share count sits AT the source's own median, so the witness cannot corroborate and a genuine
+#  deep-distress reading is as plausible as a vendor break.  The CEO ratified the floor as
+#  UNCONDITIONAL, so the rule does not change -- the REFUSAL RECORD does.  An unresolvable
+#  adjudication becomes a disclosed one.
+#
+#  MEASURED on the shipped `InputSanityRefusals_2026-09-01.csv`: 839 price-scale rows over 109
+#  sources, every one `ratio < 0.02` (max 0.019946).  Of the 353 whose row still exists in the
+#  saved panel, 252 are floor-only with a witness that did not corroborate, 97 are floor +
+#  witness and 4 have no computable witness.  THE OTHER 486 ROWS ARE GONE FROM THE PANEL --
+#  `data_quality`'s prefix removal deleted them, 17 sources entirely -- which is the whole
+#  argument for recording the level at refusal time instead of deriving it later.
+#  SEA1.OL itself is refused on 46 rows on the 08-29 basis, all floor-only, witness ratios
+#  1.000-3.116: never corroborated on any of them.
+
+#  SEA1.OL, verbatim from the 2026-08-29 CUR6K panel: the three rows the register names, plus
+#  five sound-count siblings so the source has a median at all (PRICE_SCALE_WITNESS_MIN_ROWS).
+#  The share count is FLAT across all eight, which is exactly why the witness is silent.
+_SEA1_FLOOR_ONLY_NO_WITNESS = [
+    {'source': 'SEA1.OL', 'date': '2020-04-01', 'price': 0.014, 'marketCap': 1114000.0,
+     'bookValuePerShare': 1.081, 'earningsYield': -0.51,
+     'weightedAverageShsOut': 79571000.0, 'totalStockholdersEquity': 86020000.0},
+    {'source': 'SEA1.OL', 'date': '2020-10-01', 'price': 0.0147, 'marketCap': 1170000.0,
+     'bookValuePerShare': 1.079, 'earningsYield': -0.44,
+     'weightedAverageShsOut': 79571000.0, 'totalStockholdersEquity': 85850000.0},
+    {'source': 'SEA1.OL', 'date': '2021-01-01', 'price': 0.0146, 'marketCap': 1162000.0,
+     'bookValuePerShare': 1.080, 'earningsYield': -0.39,
+     'weightedAverageShsOut': 79571000.0, 'totalStockholdersEquity': 85970000.0},
+    {'source': 'SEA1.OL', 'date': '2021-04-01', 'price': 1.05, 'marketCap': 83549550.0,
+     'bookValuePerShare': 1.076, 'earningsYield': 0.02,
+     'weightedAverageShsOut': 79571000.0, 'totalStockholdersEquity': 85630000.0},
+    {'source': 'SEA1.OL', 'date': '2021-07-01', 'price': 1.11, 'marketCap': 88323810.0,
+     'bookValuePerShare': 1.070, 'earningsYield': 0.02,
+     'weightedAverageShsOut': 79571000.0, 'totalStockholdersEquity': 85140000.0},
+    {'source': 'SEA1.OL', 'date': '2021-10-01', 'price': 1.02, 'marketCap': 81162420.0,
+     'bookValuePerShare': 1.066, 'earningsYield': 0.02,
+     'weightedAverageShsOut': 79571000.0, 'totalStockholdersEquity': 84820000.0},
+    {'source': 'SEA1.OL', 'date': '2022-01-01', 'price': 0.98, 'marketCap': 77979580.0,
+     'bookValuePerShare': 1.061, 'earningsYield': 0.02,
+     'weightedAverageShsOut': 79571000.0, 'totalStockholdersEquity': 84420000.0},
+    {'source': 'SEA1.OL', 'date': '2022-04-01', 'price': 0.95, 'marketCap': 75592450.0,
+     'bookValuePerShare': 1.055, 'earningsYield': 0.02,
+     'weightedAverageShsOut': 79571000.0, 'totalStockholdersEquity': 83950000.0},
+]
+
+
+def test_a_floor_only_refusal_with_a_SILENT_witness_SAYS_SO():
+    """SEA1.OL -- the disclosure, as the thing that distinguishes the three states.
+
+    The floor fires; the share count is at the source's own median, so the witness had every
+    chance to corroborate and did not.  The refusal record must say `floor-only, no witness`
+    rather than merely naming the relation -- because "the floor fired and nothing else agreed"
+    and "the floor fired and an independent field agreed" are different facts about a name the
+    CEO may be looking at.
+
+    CANNOT DETECT: whether SEA1.OL is actually corrupt.  Nothing can, from this data -- which is
+    why the answer is a disclosure and not an adjudication.
+    """
+    df = _frame(_SEA1_FLOOR_ONLY_NO_WITNESS)
+    wr = npol.share_count_witness_ratio(df)
+    #  the premise: the witness is computable and SILENT -- not absent, not agreeing
+    assert wr.notna().all(), wr.tolist()
+    assert wr.max() == pytest.approx(1.0), wr.tolist()
+
+    hits = npol.price_scale_hits(df)
+    assert sorted(hits['row']) == [0, 1, 2], hits
+    assert set(hits['level']) == {npol.PRICE_SCALE_LEVEL_FLOOR_NO_WITNESS}, \
+        hits['level'].tolist()
+
+    out, rep = npol.refuse_impossible_cells(df, verbose=False)
+    assert 'level' in rep.columns and 'level' in npol._SANITY_REPORT_COLS
+    assert set(rep['level']) == {npol.PRICE_SCALE_LEVEL_FLOOR_NO_WITNESS}, rep['level'].tolist()
+    #  and it rides the FRAME too, in its own column, so a panel reader sees it as well as a
+    #  CSV reader
+    lv = out[npol.SANITY_REFUSAL_LEVEL_COLUMN].fillna('')
+    assert list(lv.iloc[:3]) == [npol.PRICE_SCALE_LEVEL_FLOOR_NO_WITNESS] * 3
+    assert (lv.iloc[3:] == '').all(), 'an unrefused row must carry no level'
+
+
+def test_the_LEVEL_stamp_is_NOT_folded_into_the_FIELD_stamp():
+    """The two stamps are different objects and five consumers depend on that.
+
+    `sanityRefusedFields` is a pipe-joined list of FIELD NAMES -- `refused_fields_mask`,
+    `carveOut`, `data_quality`'s per-row restore intersection, `postBo`'s P/E watch and
+    `getData_gen`'s passthrough all parse it as one.  A level token inside it would be read as
+    a field name by every one of them, which would break the restore map (the thing that stops
+    a refusal suppressing a `data_quality` deletion).
+
+    CANNOT DETECT: a sixth consumer that parses the field stamp and is not named here.
+    """
+    df = _frame(_SEA1_FLOOR_ONLY_NO_WITNESS)
+    out, _ = npol.refuse_impossible_cells(df, verbose=False)
+    fields = {t for t in str(out[npol.SANITY_REFUSED_COLUMN].iloc[0]).split('|') if t}
+    assert fields == set(npol.PRICE_SCALE_REFUSE), fields
+    for lv in npol.PRICE_SCALE_LEVELS:
+        assert lv not in fields
+    #  the field stamp still means what `refused_fields_mask` reads it to mean
+    assert npol.refused_fields_mask(out, 'marketCap').tolist() == \
+        [True, True, True, False, False, False, False, False]
+    assert npol.SANITY_REFUSAL_LEVEL_COLUMN != npol.SANITY_REFUSED_COLUMN
+
+
+def test_the_witness_NOT_COMPUTABLE_case_is_its_OWN_level_not_folded_into_no_witness():
+    """"The witness looked and disagreed" and "the witness could not look" are different
+    facts, and the house rule is that an unobserved rate must never print as a zero.
+
+    An absent or non-positive share count makes `share_count_witness_ratio` NaN -- 2,710 NaN
+    plus 332 non-positive of 268,248 rows on the 08-29 panel.  Collapsing those into
+    `floor-only, no witness` would report a measurement that never happened as one that
+    happened and came back negative.
+
+    CANNOT DETECT: the SECOND cause of a NaN witness -- a source with fewer than
+    `PRICE_SCALE_WITNESS_MIN_ROWS` usable rows -- which is measured at 0 rows on every panel.
+    """
+    df = _frame(_SEA1_FLOOR_ONLY_NO_WITNESS).copy()
+    df.loc[0, 'weightedAverageShsOut'] = np.nan
+    wr = npol.share_count_witness_ratio(df)
+    assert pd.isna(wr.iloc[0]) and wr.iloc[1:].notna().all(), wr.tolist()
+    hits = npol.price_scale_hits(df).set_index('row')
+    assert hits.at[0, 'level'] == npol.PRICE_SCALE_LEVEL_FLOOR_WITNESS_UNKNOWN
+    assert hits.at[1, 'level'] == npol.PRICE_SCALE_LEVEL_FLOOR_NO_WITNESS
+    assert hits.at[2, 'level'] == npol.PRICE_SCALE_LEVEL_FLOOR_NO_WITNESS
+
+
+def test_a_floor_refusal_the_witness_DOES_corroborate_is_a_DIFFERENT_level():
+    """The third state, so the disclosure is a partition and not a single label.
+
+    MTVA's shape: the floor fires AND the share count is far off the source's own median, so
+    two independent readings agree.  That refusal is on stronger evidence than SEA1.OL's and
+    the record now says which one a reader is looking at.
+
+    CANNOT DETECT: whether the witness is RIGHT to agree -- the majority-corrupt QBY0.DE shape
+    is precisely the case where the median points at the sound rows instead.
+    """
+    df = _frame(_SEA1_FLOOR_ONLY_NO_WITNESS).copy()
+    #  one row's share count knocked 100x off the (flat) median: floor + witness
+    df.loc[1, 'weightedAverageShsOut'] = 795710.0
+    wr = npol.share_count_witness_ratio(df)
+    assert wr.iloc[1] >= npol.PRICE_SCALE_WITNESS_FACTOR
+    hits = npol.price_scale_hits(df).set_index('row')
+    assert hits.at[1, 'level'] == npol.PRICE_SCALE_LEVEL_FLOOR_WITNESS
+    assert hits.at[0, 'level'] == npol.PRICE_SCALE_LEVEL_FLOOR_NO_WITNESS
+    #  ALL FOUR tokens are reachable, so none of them is dead code pretending to be a state
+    assert set(npol.PRICE_SCALE_LEVELS) == {
+        npol.PRICE_SCALE_LEVEL_FLOOR_NO_WITNESS,
+        npol.PRICE_SCALE_LEVEL_FLOOR_WITNESS_UNKNOWN,
+        npol.PRICE_SCALE_LEVEL_FLOOR_WITNESS,
+        npol.PRICE_SCALE_LEVEL_WIDE_WITNESS}
+
+
+def test_only_the_PRICE_SCALE_producer_records_a_level_and_the_others_stay_BLANK():
+    """The report column must not become "the level, or NaN, or whatever the producer felt
+    like".  The other two producers have exactly one level to be at, so they record '' -- and
+    '' has to mean "this relation has one level", never "the level was not measured".
+
+    CANNOT DETECT: a fourth producer added without a level.  It would land in the '' bucket
+    correctly by default, which is the safe direction.
+    """
+    df = _frame(_KQ_CORRUPT_TOTALASSETS)
+    out, rep = npol.refuse_impossible_cells(df, verbose=False)
+    assert len(rep), 'the fixture stopped firing, so this proves nothing'
+    assert (rep['level'] == '').all(), rep[['relation', 'level']].to_dict('records')
+    #  no level stamp column is created when nothing records a level
+    assert (npol.SANITY_REFUSAL_LEVEL_COLUMN not in out.columns
+            or out[npol.SANITY_REFUSAL_LEVEL_COLUMN].fillna('').eq('').all())
+
+
+def test_the_relation_LABEL_names_the_quantity_the_rule_actually_DIVIDES():
+    """*** FALSE INFORMATION ON A SHIPPED ARTIFACT, CORRECTED (Q-76). ***
+
+    `price_scale_hits` computes `marketCap / totalStockholdersEquity`; the relation label said
+    `price_vs_bookValuePerShare`, which is the PER-SHARE form the restatement deliberately
+    moved AWAY from -- for the measured reason that `bookValuePerShare` is a raw vendor field
+    and is sign-wrong on CCM.  All 3,356 price-scale cells in
+    `InputSanityRefusals_2026-09-01.csv` therefore carry a `ratio` computed one way and a
+    `relation` naming the other, and a reader of that file cannot tell.
+
+    The old string is KEPT as a constant, not deleted: it is the only key by which the shipped
+    2026-09-01 CSV can be filtered.
+
+    CANNOT DETECT: another artifact that hard-codes either string instead of importing it.
+    """
+    #  the label names the two fields the ratio is actually taken over
+    assert 'marketCap' in npol.PRICE_SCALE_RELATION
+    assert npol.PRICE_SCALE_DIVISOR in npol.PRICE_SCALE_RELATION
+    #  ...and no longer names the two it does not
+    assert 'bookValuePerShare' not in npol.PRICE_SCALE_RELATION
+    assert npol.PRICE_SCALE_RELATION != npol.PRICE_SCALE_RELATION_LEGACY
+    #  the legacy key survives so the shipped CSV stays readable
+    assert npol.PRICE_SCALE_RELATION_LEGACY == 'price_scale:price_vs_bookValuePerShare'
+    #  and the ratio the report carries really is the balance-sheet form, checked against a
+    #  frame where the two forms DISAGREE -- otherwise this test would pass on either label.
+    df = _frame(_SEA1_FLOOR_ONLY_NO_WITNESS).copy()
+    df.loc[0, 'bookValuePerShare'] = 999.0          # per-share form: mcap/eq unchanged
+    _, rep = npol.refuse_impossible_cells(df, verbose=False)
+    got = float(rep.loc[rep['relation'] == npol.PRICE_SCALE_RELATION, 'ratio'].iloc[0])
+    expect = (float(df.at[0, 'marketCap'])
+              / float(df.at[0, 'totalStockholdersEquity']))
+    assert got == pytest.approx(expect), (got, expect)
+    per_share = float(df.at[0, 'price']) / float(df.at[0, 'bookValuePerShare'])
+    assert got != pytest.approx(per_share), (
+        'the fixture no longer separates the two forms, so the label could be either')

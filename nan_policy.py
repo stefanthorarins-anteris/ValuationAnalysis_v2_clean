@@ -513,6 +513,46 @@ REFUSED_NOT_IMPUTED = {
 #  are different objects.
 GRAHAM_ADVERSE_REASONS = ('graham_undefined_negative_eps', 'graham_undefined_negative_bv')
 GRAHAM_REASON_COLUMN = 'grahamUndefinedReason'
+#  A FOURTH REASON, AND IT IS NOT ADVERSE (Q-92, 2026-09-07).  `grahamNumber` is built from
+#  `bookValuePerShare`, which THIS MODULE'S price-scale rule refuses -- so after `getData_fmp`
+#  re-derives the number on the blanked frame (`restamp_derived_after_refusal`) there is a third
+#  way for it to be undefined: the input was ABSTAINED ON, not absent and not adverse.
+#
+#  IT COULD HAVE BEEN FOLDED INTO `graham_missing_inputs`, WHICH IS WHY THE SPLIT IS ARGUED.
+#  The POLICY is identical -- neither is in `GRAHAM_ADVERSE_REASONS`, so both abstain at the
+#  column median and neither takes the adverse boundary of 0.0.  What the separate token buys is
+#  that the run's own evidence stops conflating "the vendor never filed this" with "we judged
+#  this cell to contradict its own balance sheet", which is the distinction the whole section-5
+#  design rests on and the same one Q-74's level disclosure exists for.
+#
+#  *** IT MUST NOT OUTRANK A NEGATIVE EPS, AND THE FIRST VERSION OF THIS RULE DID (review F-1,
+#  2026-09-07).  `bookValuePerShare` is the ONLY Graham input any producer refuses -- `epsTTM`
+#  comes from `netIncome` / `weightedAverageShsOut`, which nothing in this module refuses -- so
+#  on a refused row the trailing EPS is still a FINITE, MEASURED, NEVER-REFUSED number.  Testing
+#  `refused` first therefore stripped `graham_undefined_negative_eps` off 371 rows / 97 sources
+#  (2026-08-29 CUR6K, armed; 44 / 21 on 2026-08-11 CUR3K), of which 100% were negative-EPS and
+#  NOT ONE was negative-book-value -- moving every one from the 0.0 metric FLOOR that
+#  `BOUNDARY_LIMIT` imputes to the column MEDIAN.  `graham_adverse_mask` feeds
+#  `window_verdict`'s `boundary_ok`, which is what an ALL-NaN Stage-2 window RESOLVES TO, so a
+#  loss-maker was being rewarded for an absence -- the exact defect the adverse-absence
+#  multiplier exists to prevent, one layer up.  ("`grahamNumberToPrice` is NaN either way
+#  because `price` is refused too" is true per row and beside the point.)  Disarmed the same
+#  measurement gives 228 / 46 and 22 / 10, so arming the band raised the exposure 1.6x in rows
+#  and 2.1x in sources: two separately-reviewed changes compounding.
+#  THE PRECEDENCE NOW YIELDS TO A FINITE NON-POSITIVE EPS, and NOT to `graham_missing_inputs` --
+#  see `getData_fmp.stamp_graham_and_epsTTM` for why the narrower order is the right one and how
+#  it keeps the pre-refusal stamp bit-identical. ***
+#  WHAT THE TOKEN IS STILL FOR: a row whose Graham is undefined ONLY because we refused an input
+#  (positive or absent EPS, refused book value).  Its POLICY is identical to
+#  `graham_missing_inputs` -- neither is adverse, both land at the column median -- and what the
+#  separate token buys is that the run's own evidence stops conflating "the vendor never filed
+#  this" with "we judged this cell to contradict its own balance sheet", which is the distinction
+#  the whole section-5 design rests on and the same one Q-74's level disclosure exists for.
+GRAHAM_REASON_INPUT_REFUSED = 'graham_input_refused'
+#  The raw cells `getData_fmp.stamp_graham_and_epsTTM` divides, in the order it divides them.
+#  Named here so the reason stamp and the refusal producers cannot drift: a producer that starts
+#  refusing one of these makes the token fire automatically.
+GRAHAM_INPUT_FIELDS = ('netIncome', 'weightedAverageShsOut', 'bookValuePerShare')
 
 
 def graham_adverse_mask(df):
@@ -1104,6 +1144,13 @@ SCALE_SPIKE_FIELDS = {
 #      witness ratio is 1.000 on all 22 contaminated rows and 125.0 on the TWO SOUND ones
 #      (2025-10 and 2026-01, shares 24,915,897).  The witness does not merely miss here, it
 #      points at the wrong rows.  Under the conjunction QBY0.DE is refused on ZERO rows.
+#      *** THOSE FIGURES ARE FROM `resdic_2026-07-17` AND THE PANEL WAS NOT NAMED (Q-76).  On
+#      the 2026-08-29 CUR6K panel the same source carries 28 rows: 25 at pb 0.0055-0.0134 with
+#      shares ~171,520-225,493, three SOUND rows at 24,915,897 (witness 125.0), and the witness
+#      on the contaminated block reads exactly 1.000 on 7 rows and 1.00-1.16 on the other 18
+#      because the vendor's own count wobbles slightly.  The conclusion is UNCHANGED -- the
+#      conjunction still refuses zero rows, since all three witnessed rows sit at pb 0.91-0.94
+#      -- but the counts are panel-specific and must be quoted with their panel. ***
 #    * 0CHZ.L -- the SAME company's other listing carries the SOUND share count (24,915,897)
 #      throughout and the SAME low `marketCap`, so pb is 0.006-0.013 on 22 rows with a witness
 #      ratio of 1.000 everywhere.  This is the ATRI shape: the price side is broken, the share
@@ -1254,10 +1301,253 @@ SCALE_SPIKE_FIELDS = {
 #  40% and needs re-measuring on the next panel; it was not edited here because this change does
 #  not own that file.
 PRICE_SCALE_PB_ALARM = 0.02
-#  The widened band's upper edge.  Reached ONLY with the witness (see above).
-PRICE_SCALE_PB_WIDE = 0.10
-PRICE_SCALE_RELATION = 'price_scale:price_vs_bookValuePerShare'
+
+#  ---- THE WITNESSED BAND IS **ARMED**, AND THIS BLOCK IS WHAT IT COSTS (Q-76) --------------
+#  *** CEO RULING, 2026-09-07: ARM IT AND ACCEPT THE FALSE REFUSALS.  He was shown the AIG case
+#  in full -- both limbs satisfied by SOUND facts, the 1:20 reverse split, the Treasury
+#  conversion twelve quarters later, the flat share count, the 21 band-only sources with over
+#  $1bn of book equity, the 28 whose witness never exceeds 10x, and that the temporal-shape
+#  alternative loses WDH -- and CHOSE COVERAGE OVER THE FALSE-REFUSAL COST, knowing what it
+#  costs.  This is an ACCEPTED RISK with a name and a date on it, not a clean rule. ***
+#
+#  THE PROVENANCE, BECAUSE THE ARGUMENT AGAINST ARMING IS THE MOST USEFUL THING IN THIS FILE.
+#  Everything below was measured while the band was DISARMED (2026-09-07, same day) on the
+#  ground that it refuses a real company; the disarm was surfaced to the CEO rather than shipped
+#  past his Q-75 ratification, and he overruled it ON THE MERITS.  NOTHING BELOW IS SOFTENED TO
+#  SUIT THE ARMED STATE.  A reader of this rule must be able to find its strongest
+#  counter-example without hunting, so the counter-example stays first and stays whole.
+#  RE-DISARMING IS ONE LINE (`PRICE_SCALE_WITNESS_BAND_ARMED = False`) and the cost of doing it
+#  is recorded at the end of this block.
+#  THE BAND HAD NEVER RUN WHEN THIS WAS MEASURED, AND THAT IS CHECKED RATHER THAN ASSERTED --
+#  which is why every containment and adjudication claim ABOVE this block was made on the FLOOR
+#  rule and must not be read as evidence about the band.  The union shipped at
+#  `24ff8f4` -- "Widen the vendor-units refusal to a union, because the ruled conjunction refused
+#  nothing", committed 2026-09-03 18:17:37 -- while the last fetch's own artifacts are stamped
+#  2026-09-01 16:40 (`InputSanityRefusals_2026-09-01.csv`) and 16:43 (the `Boresults_dic`
+#  pickle).  That report is therefore FLOOR-ONLY -- 839 refused
+#  rows / 109 sources, 3,356 cells, and EVERY ONE has `ratio < 0.02` (max 0.019946, measured).
+#  THE FIRST FETCH AFTER THIS RULING IS THEREFORE THE BAND'S FIRST LIVE RUN.  Expect the refusal
+#  report to roughly DOUBLE in sources and to carry `wide-band + witness` rows for the first
+#  time (Q-74's level token exists to make that visible in the artifact rather than inferred).
+#
+#  WHAT IT DOES WHEN IT RUNS, measured offline on the 2026-08-29 CUR6K panel (268,248 rows /
+#  4,934 sources) and the 2026-08-11 CUR3K panel (61,255 / 2,624):
+#      panel        floor rows/src    UNION rows/src    band-ONLY rows/src
+#      08-29 CUR6K     352 /  75         612 / 150          260 /  90
+#      08-11 CUR3K      59 /  21          94 /  36           35 /  19
+#  So the band DOUBLES the number of sources the rule touches, on a population of which SIX
+#  names have ever been adjudicated by hand.
+#  HOW MUCH OF THAT POPULATION COULD BE AIG-SHAPED IS THE OPEN QUESTION, AND IT IS SIZED RATHER
+#  THAN GUESSED.  Of the 90 band-only sources on 08-29: 21 have a median `totalStockholdersEquity`
+#  above $1bn (so they are not micro-caps where a vendor break is the prior), and 28 have a
+#  MAXIMUM witness ratio below 10x -- the range in which a reverse split or an issuance is a
+#  perfectly ordinary explanation (AIG 6.4x, XNET 5.1-7.1x, WDH 10.1x, AGMR.TO 11.9x).  88 of the
+#  260 rows sit below 10x.  NO RATE IS CLAIMED from that: it bounds where the AIG shape can hide,
+#  not how often it does.  Adjudicating a sample of the 28 is the measurement that would settle
+#  whether the band can be rescued, and it has not been done.
+#
+#  *** AND IT REFUSES `AIG`, WHERE BOTH LIMBS ARE SATISFIED BY SOUND FACTS.  THIS IS THE RULE'S
+#  KNOWN, MEASURED, CEO-ACCEPTED FALSE REFUSAL -- the single strongest argument against the
+#  configuration that ships, kept first and kept whole for that reason.  Nine rows, 2008-10 ->
+#  2010-10 (08-29 panel): marketCap
+#  $2.39-6.96bn against equity $45.8-85.3bn, so pb 0.048-0.082 -- inside the band, outside the
+#  floor -- with a witness ratio of 6.35-6.50.  BOTH numbers are RIGHT:
+#    * the ~1.35e8 share count is FMP's split-adjusted count for the period, and it is correct
+#      (AIG did a 1:20 reverse split in June 2009).  The 6.4x gap to the source's own median of
+#      8.67e8 is created by the JANUARY 2011 Treasury conversion, which took the count to
+#      1.56e9 in one quarter -- a genuine corporate action, twelve quarters after the rows the
+#      band refuses.  Verified on the panel: shares are ~1.26-1.37e8 across ALL of 2006-2010
+#      (max/min 1.023 across the nine refused rows) and 1.5577e9 at 2011-01 -- a 11.4x jump in
+#      ONE quarter.  AND THE SERIES IS CONSISTENTLY SPLIT-ADJUSTED ABOUT THE 1-FOR-20, which is
+#      the evidence that settles it: 2006-07 shares x 20 = 2.607e9, AIG's real pre-split count,
+#      and 2006-07 price / 20 = \$58.64, its real 2006 price -- while 2009-07 onward needs no
+#      multiplier because it is already post-split.
+#      *** DO NOT re-add "and `marketCap = price x shares` reconciles" as support.  `price` IS
+#      `marketCap / weightedAverageShsOut` (`getData_fmp.stamp_price`), so that ratio is 1.0 BY
+#      CONSTRUCTION -- error exactly 0.0 on all 80 rows -- and quoting it proves nothing.  It is
+#      the same tautology `price_scale_hits`' own docstring deletes 200 lines above, and it was
+#      in the first version of this block. ***
+#    * a post-bailout common trading at 5-8% of book is a REAL valuation, not a units error.
+#  THE CONJUNCTION OF TWO TRUE FACTS CONCLUDES CORRUPTION.  That is not a threshold that needs
+#  moving; it is an instrument that does not measure what it claims to.
+#  `test_price_scale_refusal.test_AIG_is_a_KNOWN_FALSE_REFUSAL_...` asserts the nine rows ARE
+#  refused and asserts the EVIDENCE that they should not be, so the accepted cost stays visible
+#  in the suite instead of decaying into a passing test nobody reads.
+#
+#  IT IS THE OBJECTIVE'S OWN FAILURE MODE, AND THE CEO OVERRULED THAT ARGUMENT KNOWINGLY.  A
+#  refused row scores as a FAIL on 21.3% of the Stage-1 gate, so the band can EXCLUDE a real
+#  deep-discount-to-book name after a corporate action -- which is exactly the shape this filter
+#  exists to find.  A missed break leaves the pipeline where it already was; this invents a wrong
+#  answer nothing downstream reports.  That asymmetry is REAL and is not withdrawn; the ruling is
+#  that the coverage below is worth paying it for.  WHAT WOULD REOPEN IT: an AIG-shaped name
+#  appearing in a band the CEO actually reads (general top-20, or a market-cap band's top-5).
+#  The check is cheap -- the level token in `InputSanityRefusals_<date>.csv` names every
+#  `wide-band + witness` row, so cross it against the run's own `postRank` after the first live
+#  fetch.
+#
+#  THE BAND IS ALSO RAGGED, INDEPENDENTLY OF AIG -- it is a pb-driven slice through a
+#  share-count-driven population.  Measured on 08-29, rows with a witness at >= 5x and how many
+#  of them the band cannot reach because pb >= 0.10:
+#      ENH.OL   15 rows witnessed, 13 of them pb >= 0.10  ->  2 refused; NINE of those rows
+#               carry the SAME ~790x break (2015-04 -> 2017-04) and only 2 of the 9 are reached
+#      SEA1.OL  20 rows witnessed, 20 of them pb >= 0.10  ->  0 refused by the band
+#      AGMR.TO   5 rows witnessed,  5 of them pb >= 0.10  ->  0 refused by the band
+#      AIG      18 rows witnessed,  9 of them pb >= 0.10  ->  9 refused
+#  ENH.OL is IN the source pool and its 2015-2017 share count of 35,133-41,582 against a median
+#  of 32,632,937 (~790x) is unambiguously corrupt.  The band refuses two of those nine rows and
+#  leaves seven, which then carry price up to 563.68 and bookValuePerShare up to 918.74 into the
+#  panel and the pool median.  Refusing 2 of 9 rows of ONE uniform break, chosen by a quantity
+#  that is not the evidence, is arbitrary in the same way URU.L's ratio-crossing is (see the ramp
+#  note above) -- now measured across the population.
+#  *** ITS RANK WAS REPORTED AS 32 AND THAT DOES NOT REPRODUCE.  Measured on the 08-29 and the
+#  09-01 CUR6K panels, ENH.OL is `postRank` rank 93 OF 97 (AggScore -0.4732), rank 96 of 100
+#  pre-dedup, and identical on both panels.  Rank 7 exists only in `postScoreMetric`, which is
+#  the UNSORTED Stage-2 metric frame -- a row position, not a rank.  The correction matters to
+#  the argument: ENH.OL is in the 100-name pool the CEO's list is drawn FROM, four names above
+#  the cut, and NOT near the top-20 he reads.  The raggedness is still a defect; "on a name near
+#  the pick" overstates it. ***
+#
+#  TEMPORAL SHAPE WAS THE PROPOSED DISCRIMINATOR.  IT WAS BUILT, MEASURED AND DOES NOT SEPARATE
+#  THEM; the numbers are recorded so nobody re-derives it.  The candidate: require the share
+#  count's departure from its own median to be an EPISODE (it departs AND returns) rather than a
+#  STEP that runs to an end of the series -- a vendor break is transient, a split or an issuance
+#  is permanent.  Applied to the band-only population:
+#      band-only rows       260 -> 121 (08-29)      35 -> 12 (08-11)
+#      AIG          9 -> 0   SAVED, as intended
+#      ALDBT.PA     3 -> 0   SAVED (one of the two adjudicated FALSE refusals)
+#      URU.L        7 -> 0   SAVED (the other one)
+#      XNET         6 -> 0   SAVED (the unresolved real 1-for-5 ADS-ratio change)
+#      WDH          2 -> 0   *** LOST -- the strongest genuine case for widening ***
+#      ENH.OL       2 -> 0   *** LOST -- a genuine ~790x break on a source-pool name ***
+#      MTVA         8 -> 7 on 08-29 but 6 -> 0 on 08-11  *** PANEL-UNSTABLE ***
+#  TWO FATAL PROBLEMS, either alone sufficient.  (1) A genuine break that arrives on the NEWEST
+#  rows is a step, so it is structurally indistinguishable from a corporate action -- the same
+#  endpoint blindness the spike rule has, one field along.  (2) Whether a run is "bounded on
+#  both sides" depends on where the panel's newest row happens to fall, so the verdict for MTVA
+#  FLIPS between two panels 18 days apart.  A refusal rule whose answer changes with the fetch
+#  date is not a rule.  NOT SHIPPED.
+#
+#  THE NEXT CANDIDATE, AND ITS PROBLEM STATED UP FRONT.  The evidence in every genuine case is
+#  the SHARE COUNT, not price/book, so the instrument should be a share-count-scale rule that
+#  refuses the leg the evidence indicts -- `weightedAverageShsOut` and the per-share quantities
+#  derived from it -- with a magnitude cut, and no pb term at all.  Adjudicated witness ratios
+#  separate by an order of magnitude: corporate actions sit at 5-12x (AIG 6.4, XNET 5.1-7.1,
+#  WDH 10.1, AGMR.TO 11.9) while vendor breaks sit at 75-930x (URU.L 76, ALDBT.PA 109, QBY0.DE
+#  125, MTVA 74-223, ENH.OL 790).  BUT THE DENSITY GIVES IT NO EMPTY BAND, which is the one
+#  thing `SCALE_SPIKE_FACTOR` and the AQI floor both rest on.  Witness-ratio distribution,
+#  08-29 CUR6K, 265,206 computable rows:
+#      [1,1.5) 221,583   [5,7.5) 2,681   [20,30)  915   [100,150) 289   [500,1e3)   164
+#      [1.5,2)  16,561   [7.5,10) 1,432  [30,50)  722   [150,200) 135   [1e3,1e4)   209
+#      [2,3)    10,798   [10,15)  1,556  [50,75)  444   [200,300) 247   [1e4,+)      13
+#      [3,5)     6,157   [15,20)    943  [75,100) 206   [300,500) 151
+#  A smooth decay with no gap anywhere: 289 rows sit in [100,150) and 164 in [500,1000).  So the
+#  cut would have to be justified by ADJUDICATING A SAMPLE, not by a density argument, and it
+#  would additionally have to answer the ALMDG.PA wrong-leg question (which leg to blank when
+#  the contradiction does not identify it).  RECORDED AS A LEAD, NOT A PLAN.  Do not ship it on
+#  this paragraph.
+#
+#  *** THE SIZING BELOW IS ON PRUNED PANELS AND IS THEREFORE A FLOOR, NOT A PREDICTION.  Every
+#  count in this block is measured on a SAVED `cdx_df`, i.e. after `data_quality`'s prefix
+#  removal.  The same floor rule that gives 352 rows / 75 sources on the pruned 08-29 panel
+#  produced 839 rows / 109 sources AT FETCH TIME on 09-01 -- a ratio of about 2.4x in rows and
+#  1.5x in sources.  So the band's first live armed run should be expected to refuse materially
+#  MORE than the 260 rows / 90 sources quoted above.  The live figure is UNMEASURED and cannot
+#  be measured from a saved panel; read 260 as "at least". ***
+#
+#  WHAT ARMING BUYS, WHICH IS WHAT THE RULING IS PAYING FOR.  The floor alone does not reach WDH
+#  at all (pb 0.079-0.093, ~4x the floor) -- a real ~$400M company whose current-period market
+#  cap is 10x too low, on its NEWEST rows, where no other guard in this module can see it -- and
+#  reaches only 3 of MTVA's 9 broken rows on 08-11 (5 of 13 on 08-29).  Those are the real breaks
+#  the floor leaves in the data, and the band takes them out.
+#
+#  WHAT RE-DISARMING WOULD COST, so the next ruling is informed too: the floor's own coverage is
+#  352 rows / 75 sources on 08-29 and 59 / 21 on 08-11, so flipping the flag back gives up 260
+#  rows / 90 sources on 08-29 and 35 / 19 on 08-11 -- including WDH entirely and 6 of MTVA's 9.
+#
+#  THE FLAG IS KEPT RATHER THAN THE ARMED STATE HARD-CODED, deliberately: the decision has been
+#  taken twice in one day in opposite directions on the same evidence, so it is a DIAL with a
+#  documented cost on each setting, not a fact about the world.  Both settings are exercised by
+#  the suite -- every band test reads `PRICE_SCALE_PB_WIDE_PROPOSED` explicitly for the mechanism
+#  and `PRICE_SCALE_PB_WIDE` for what ships, so flipping this line cannot leave a test asserting
+#  a configuration that is no longer live.
+#  HISTORY, one line each so the audit trail survives a re-read:
+#      2026-09-01  CEO ruling Q-75: ship the CONJUNCTION (`pb < 0.10 AND witness`).
+#      2026-09-03  Union shipped instead (`24ff8f4`), because the conjunction refuses ZERO rows
+#                  on QBY0.DE / 0CHZ.L / CMCM -- the floor's own headline cases.
+#      2026-09-07  DISARMED on the AIG measurement below, and surfaced rather than shipped past.
+#      2026-09-07  CEO: RE-ARM, accepting the false refusals with the AIG case in hand.
+PRICE_SCALE_WITNESS_BAND_ARMED = True
+#  The widened band's upper edge AS PROPOSED (Q-75).  Kept with its evidence rather than
+#  deleted, because the coverage argument for it is real -- what failed is the instrument, not
+#  the aspiration.
+PRICE_SCALE_PB_WIDE_PROPOSED = 0.10
+#  THE EDGE THE REFUSAL ACTUALLY USES -- the PROPOSED edge while the band is armed, and the floor
+#  when it is not.  Derived from the flag rather than typed, so `price_scale_audit` -- which
+#  IMPORTS this name -- reports exactly the population the refusal acts on at either setting,
+#  with no edit of its own.  Two numbers that must agree but are set in two places is this
+#  repo's most-logged defect; one name, read by both sides, is the whole guard.
+PRICE_SCALE_PB_WIDE = (PRICE_SCALE_PB_WIDE_PROPOSED if PRICE_SCALE_WITNESS_BAND_ARMED
+                       else PRICE_SCALE_PB_ALARM)
+#  THE RELATION LABEL SAYS WHAT THE RULE COMPUTES, AND UNTIL 2026-09-07 IT DID NOT (Q-76).
+#  `price_scale_hits` tests `marketCap / totalStockholdersEquity`; the label said
+#  `price_vs_bookValuePerShare`, which is the PER-SHARE form the restatement deliberately moved
+#  AWAY from (see that function's docstring: `bookValuePerShare` is a raw vendor field and is
+#  sign-wrong on CCM, which is why the balance-sheet form is the correct one).  So all 3,356
+#  price-scale cells in `InputSanityRefusals_2026-09-01.csv` carry a `ratio` computed one way
+#  and a `relation` naming the other -- FALSE INFORMATION ON A SHIPPED ARTIFACT that a reader
+#  cannot detect from the file.
+PRICE_SCALE_RELATION = 'price_scale:marketCap_vs_totalStockholdersEquity'
+#  The string the label carried from the rule's first version until 2026-09-07.  Recorded, not
+#  deleted: it is the only key by which the 2026-09-01 refusal CSV (and any earlier one) can be
+#  filtered, and an audit of those files has to match on it.
+PRICE_SCALE_RELATION_LEGACY = 'price_scale:price_vs_bookValuePerShare'
 PRICE_SCALE_REFUSE = ('price', 'marketCap', 'bookValuePerShare', 'earningsYield')
+
+#  ---- WHICH LEVEL FIRED, AND WHETHER A WITNESS CORROBORATED IT (Q-74) --------------------
+#  THE CASE.  SEA1.OL is refused by the FLOOR alone; its share count sits AT the source's own
+#  median (witness ratio 1.000), so there is no independent evidence either way, and a shipping
+#  name at 1.1M of market cap against 86M of book equity is as plausibly a genuine
+#  deep-distress reading as a vendor break.  The CEO ratified the floor as UNCONDITIONAL, so
+#  the rule does not change.  What changes is that the refusal now SAYS SO: an unresolvable
+#  adjudication becomes a DISCLOSED one.
+#
+#  IT CANNOT BE RECONSTRUCTED AFTERWARDS, WHICH IS WHY IT IS RECORDED AT THE MOMENT OF REFUSAL.
+#  Measured on the shipped 2026-09-01 artifact: of its 839 refused rows, only 353 still exist
+#  in the saved panel -- `data_quality`'s prefix removal deleted the rest, 17 sources entirely.
+#  So 486 of 839 (58%) refusals can NEVER have their witness evaluated from the panel.  A
+#  disclosure that has to be reconstructed is a disclosure that does not exist for the majority
+#  of cases.
+#
+#  MEASURED COMPOSITION of that artifact, on the 353 rows still reachable:
+#      floor-only, the witness did NOT corroborate   252 rows
+#      floor + witness                                97 rows
+#      floor-only, the witness is NOT COMPUTABLE       4 rows
+#      (and 486 rows whose row is gone from the panel, so unassessable post hoc)
+#  SEA1.OL is refused on 46 rows on the 08-29 basis, ALL floor-only, with witness ratios
+#  1.000-3.116 -- never corroborated on any of them.  The register names three of its rows
+#  (2020-04, 2020-10, 2021-01); they are three of a 40-row block of the same kind.
+#
+#  FOUR TOKENS, NOT THREE, AND THE FOURTH IS THE HOUSE RULE ABOUT UNOBSERVED-vs-ZERO.  "The
+#  witness looked and did not corroborate" and "the witness could not look" are different facts
+#  about a refusal -- the second is what an absent or non-positive share count produces (2,710
+#  NaN + 332 non-positive of 268,248 rows on 08-29) -- and collapsing them into "no witness"
+#  would report an unmeasured case as a measured one.
+PRICE_SCALE_LEVEL_FLOOR_NO_WITNESS = 'floor-only, no witness'
+PRICE_SCALE_LEVEL_FLOOR_WITNESS_UNKNOWN = 'floor-only, witness not computable'
+PRICE_SCALE_LEVEL_FLOOR_WITNESS = 'floor + witness'
+PRICE_SCALE_LEVEL_WIDE_WITNESS = 'wide-band + witness'
+PRICE_SCALE_LEVELS = (PRICE_SCALE_LEVEL_FLOOR_NO_WITNESS,
+                      PRICE_SCALE_LEVEL_FLOOR_WITNESS_UNKNOWN,
+                      PRICE_SCALE_LEVEL_FLOOR_WITNESS,
+                      PRICE_SCALE_LEVEL_WIDE_WITNESS)
+#  THE LEVEL GETS ITS OWN STAMP COLUMN AND IS **NOT** FOLDED INTO `SANITY_REFUSED_COLUMN`.
+#  That column is a pipe-joined list of FIELD NAMES and five separate consumers parse it as
+#  one -- `refused_fields_mask`, `carveOut.marketcap_usd_by_source`, `data_quality`'s
+#  per-row restore intersection, `postBo`'s P/E refusal watch and `getData_gen`'s ingest
+#  passthrough.  Putting a level token in it would make every one of them read a level as a
+#  field name.  So the disclosure is additive, in its own column, and the field list keeps its
+#  single meaning.
+SANITY_REFUSAL_LEVEL_COLUMN = 'sanityRefusalLevel'
 #  The witness: this field, against the SOURCE'S OWN median of it.  Refused by no producer.
 PRICE_SCALE_WITNESS_FIELD = 'weightedAverageShsOut'
 PRICE_SCALE_WITNESS_FACTOR = 5.0
@@ -1327,8 +1617,9 @@ def price_scale_hits(df, pb_alarm=None, pb_wide=None, source_col='source'):
     unchanged (0CHZ.L 25, QBY0.DE 25, CMCM 23 rows in both), as are PARR, KWS.DE and RBY.TO.
 
     ALL FOURTEEN NEWLY-REFUSED ROWS ADJUDICATED BY HAND, because a change that ADDS refusals
-    cannot rest on the old population's adjudication:
-      TEN are unambiguous share-count or scale breaks -- ABVX 2013-10 (bvps 4,919 against a
+    cannot rest on the old population's adjudication.  [Panel: 2026-08-29 CUR6K, 268,248 rows /
+    4,934 sources, throughout this paragraph.]
+      NINE are unambiguous share-count or scale breaks -- ABVX 2013-10 (bvps 4,919 against a
         source whose real bvps runs 1-10), BEWI.OL 2016-01 and 2017-01 (shares 100,374 and
         102,999 against 191-236M, bvps reported as exactly 0.0), BTTC 2018-10 (19,933 shares
         against ~5M), COST.L 1986-10, KEN.L 2016-04 (marketCap 177,060 against equity 10.35M),
@@ -1339,19 +1630,34 @@ def price_scale_hits(df, pb_alarm=None, pb_wide=None, source_col='source'):
         (545.6M) -- the CCM defect with the sign reversed -- so the per-share form's `bvps > 0`
         limb suppressed it.  This is the restatement earning its keep in the other direction.
       ONE IS ATTRIBUTED TO THE WRONG LEG, and it is a real limitation of the one-sided
-        refusal: ALMDG.PA 2007-10 reports equity 16.18bn against 120-145M in every later
-        period, i.e. it is the BALANCE SHEET that is ~100x out, not the market cap.  The row
-        is still a units error and the contaminated cheapness RATIO is still suppressed
-        (marketCap is refused, so `mBookToPrice` and its siblings go absent), but the field
-        this rule blanks is the sound one.  The equity guards do not cover it either: the
-        break is 134x, under `SCALE_SPIKE_FACTOR`'s 500.
+        refusal: ALMDG.PA 2007-10 reports equity 16.18bn, i.e. it is the BALANCE SHEET that is
+        out by ~three decades, not the market cap.  The row is still a units error and the
+        contaminated cheapness RATIO is still suppressed (marketCap is refused, so
+        `mBookToPrice` and its siblings go absent), but the field this rule blanks is the sound
+        one.
+        *** THE RECORDED REASON THE SPIKE GUARD MISSES IT WAS WRONG AND IS CORRECTED (Q-76).
+        It said "the break is 134x, under `SCALE_SPIKE_FACTOR`'s 500".  Both halves are wrong.
+        The 120-145M equity band this compared against does not appear until 2019-04 --
+        TWELVE YEARS LATER; the ADJACENT sound row is 2009-10 at 18.899M, so the break is
+        16.1769e9 / 18.899e6 = **856x** for 2007-10 and 19.1739e9 / 18.899e6 = **1,014x** for
+        2008-10 (measured, 08-29 CUR6K panel).  Both are comfortably OVER 500.  The spike rule
+        misses it for a STRUCTURAL reason instead: `scale_spike_hits` requires BOTH neighbours,
+        2007-10 is the source's OLDEST row and can never fire, and 2008-10's older neighbour is
+        2007-10 -- ITSELF CORRUPT at 1.6177e10 -- so the down-spike test `prev >= k * v` fails
+        on that side.  The corruption spans TWO CONSECUTIVE ROWS, which an isolated-spike test
+        cannot catch AT ANY FACTOR.  This matters because "raise the factor" was a live
+        inference from the old wording and it would not have worked. ***
       THREE ARE GENUINELY AMBIGUOUS and are named rather than counted as wins: SEA1.OL
         2020-04, 2020-10 and 2021-01.  Their share count is AT the source's own median
         (witness ratio 1.000), so there is no share-count evidence at all; a shipping name at
         marketCap 1.1M against 86M of book equity is a plausible deep-distress reading as well
         as a plausible break.  Their `bookValuePerShare` and `totalStockholdersEquity`
         disagree by 1.7x, which is the only thing pointing at corruption.
-    So: 11 of 14 sound, 1 right-outcome-wrong-attribution, 3 unresolved.
+    So: 9 unambiguous + 1 earned (PARR) = 10 of 14 SOUND, 1 right-outcome-wrong-attribution
+    (ALMDG.PA), 3 unresolved (SEA1.OL).  *** THE ARITHMETIC HERE WAS WRONG AND IS CORRECTED
+    (Q-76): this paragraph said "TEN are unambiguous" and "11 of 14 sound", which sum to 15 on
+    a set of 14.  Counting the rows it actually names -- ABVX 1, BEWI.OL 2, BTTC 1, COST.L 1,
+    KEN.L 1, PPBT 2, ZAL.DE 1 -- gives NINE, and 9 + 1 + 1 + 3 = 14. ***
 
     STRICTLY POSITIVE ON BOTH LEGS.  NEGATIVE book equity is insolvency -- a real state of a
     real company, scored as such everywhere else in this pipeline (see the `bookToPrice`
@@ -1377,7 +1683,7 @@ def price_scale_hits(df, pb_alarm=None, pb_wide=None, source_col='source'):
     would have had a sound criterion refused.  A refusal scores as a FAIL in Stage-1, so that is
     not a neutral over-reach -- it invents an adverse judgement.
     """
-    empty = pd.DataFrame([], columns=['row', 'relation', 'ratio', 'fields'])
+    empty = pd.DataFrame([], columns=['row', 'relation', 'ratio', 'fields', 'level'])
     if 'marketCap' not in df.columns or 'totalStockholdersEquity' not in df.columns:
         return empty
     cut = PRICE_SCALE_PB_ALARM if pb_alarm is None else float(pb_alarm)
@@ -1391,20 +1697,45 @@ def price_scale_hits(df, pb_alarm=None, pb_wide=None, source_col='source'):
     #  book equity (insolvency -- a real state of a real company) and a non-positive market cap
     #  (already a primary limb) still never fire here, at either level.
     domain = ((mcap > 0) & (equity > 0) & pb.notna()).fillna(False)
-    #  ONE RULE, TWO LEVELS.  Read the block above the constants for why the CEO-ruled bare
-    #  conjunction was measured, falsified and could not ship, and what the union costs.
-    witness = (share_count_witness_ratio(df, source_col=source_col)
-               >= float(PRICE_SCALE_WITNESS_FACTOR)).fillna(False)
+    #  ONE RULE, TWO LEVELS -- and the second is DISARMED today (`PRICE_SCALE_WITNESS_BAND_ARMED
+    #  = False`, so `wide` defaults to the floor and the second disjunct can never add a row).
+    #  Read the block above the constants for the measurement that disarmed it, what it costs,
+    #  and why the temporal-shape discriminator was built and rejected.  The parameter is kept
+    #  so a test can exercise the mechanism explicitly (`pb_wide=PRICE_SCALE_PB_WIDE_PROPOSED`)
+    #  without arming it for the run.
+    wr = share_count_witness_ratio(df, source_col=source_col)
+    witness = (wr >= float(PRICE_SCALE_WITNESS_FACTOR)).fillna(False)
     bad = (domain & ((pb < cut) | ((pb < wide) & witness))).fillna(False)
     if not bool(bad.any()):
         return empty
+    #  WHICH LEVEL FIRED AND WHETHER THE WITNESS CORROBORATED IT (Q-74).  Recorded HERE, at the
+    #  moment of refusal, because it cannot be reconstructed later: 486 of the 839 rows in the
+    #  shipped 2026-09-01 refusal report no longer exist in the saved panel (`data_quality`
+    #  deleted them), so a post-hoc audit can reach only 42% of the refusals.  The three states
+    #  the CEO asked to distinguish, plus a fourth for "the witness could not look" -- an absent
+    #  or non-positive share count -- because reporting an unmeasured case as a measured one is
+    #  the failure this whole disclosure exists to remove.
+    def _level(idx):
+        if not bool(pb.loc[idx] < cut):
+            return PRICE_SCALE_LEVEL_WIDE_WITNESS
+        if bool(witness.loc[idx]):
+            return PRICE_SCALE_LEVEL_FLOOR_WITNESS
+        if not np.isfinite(wr.loc[idx]):
+            return PRICE_SCALE_LEVEL_FLOOR_WITNESS_UNKNOWN
+        return PRICE_SCALE_LEVEL_FLOOR_NO_WITNESS
     rows = [{'row': idx, 'relation': PRICE_SCALE_RELATION,
-             'ratio': float(pb.loc[idx]), 'fields': PRICE_SCALE_REFUSE}
+             'ratio': float(pb.loc[idx]), 'fields': PRICE_SCALE_REFUSE,
+             'level': _level(idx)}
             for idx in df.index[bad]]
-    return pd.DataFrame(rows, columns=['row', 'relation', 'ratio', 'fields'])
+    return pd.DataFrame(rows, columns=['row', 'relation', 'ratio', 'fields', 'level'])
 
 
-_SANITY_REPORT_COLS = ['source', 'date', 'occ', 'relation', 'ratio', 'field', 'value']
+#  `level` (Q-74) IS THE ONLY ADDITION SINCE THE REPORT SHIPPED, and it is APPENDED so a reader
+#  of an older `InputSanityRefusals_<date>.csv` sees the same first seven columns in the same
+#  order.  It is EMPTY for every producer except the price-scale rule, which is the only one
+#  with more than one level to be at; an empty string there means "this relation has one level",
+#  not "the level was not recorded".
+_SANITY_REPORT_COLS = ['source', 'date', 'occ', 'relation', 'ratio', 'field', 'value', 'level']
 
 
 def _sum_fields(df, fields):
@@ -1474,6 +1805,163 @@ def scale_spike_hits(df, date_col='date'):
             out.append({'row': idx, 'relation': scale_spike_relation(field),
                         'ratio': r, 'fields': (field,)})
     return pd.DataFrame(out, columns=['row', 'relation', 'ratio', 'fields']) if out else empty
+
+
+#  ---- Q-92: A DERIVED FIELD MUST NOT OUTLIVE THE CELL IT WAS COMPUTED FROM ---------------
+#  THE ORDERING.  `getData_fmp.fillPreReqdf` stamps `price`, `epsTTM` and `grahamNumber` from
+#  the raw statement fields, and `refuse_impossible_cells` runs AFTER that.  So a derived cell
+#  computed from a raw cell this pass then disowns keeps a finite value, and every consumer of
+#  it reads a number the pipeline has already judged corrupt.
+#
+#  MEASURED, five panels [CUR3K 2026-08-11, CUR3K 2026-08-13, NA1_EU1 2026-01-08, 2026-01-09,
+#  2025-12-10], rows where a refused input leaves a finite derived value:
+#      `price` from a refused `marketCap`               0    0    0    0    0
+#      `grahamNumber` from a refused `bookValuePerShare` 35   35  248  171  279
+#      `epsTTM` from a refused `netIncome` / shares      0    0    0    0    0
+#  *** SO THE REGISTER'S OWN FRAMING OF Q-92 IS WRONG ON ITS HEADLINE CASE, AND SAYING SO IS
+#  PART OF THE FIX.  `price` is IN `PRICE_SCALE_REFUSE` -- the only producer that refuses
+#  `marketCap` refuses `price` on the same row, so the derived price never survives its cap.
+#  Re-deriving it post-refusal changes ZERO cells on all five panels.  The live leak is
+#  `grahamNumber`, which this module already named as an undefended invariant beside
+#  `PRICE_SCALE_REFUSE` and which is built from a `bookValuePerShare` the price-scale rule
+#  does refuse. ***
+#  `epsTTM` is unreachable today for a different reason: `netIncome` and `weightedAverageShsOut`
+#  are refused by NO producer in this module.  That is a property of today's three rule tables,
+#  not of the design -- which is exactly why the fix is structural rather than a patch on
+#  `grahamNumber`.
+#
+#  WHAT THE LEAK COSTS TODAY: nothing numeric.  All four consumers of `grahamNumber`
+#  (`createDicts`'s `grahamNumberToPrice` unity criterion, `stage2_metrics.postbm_metric`,
+#  `postBo._graham_to_price_table` and `pick_log`'s entry valuation) divide it by `price`, which
+#  IS refused, so the ratio is NaN either way -- the invariant this module already recorded as
+#  UNDEFENDED beside `PRICE_SCALE_REFUSE`.  (Four consumers, not the two that note claims; the
+#  property it asserts holds for all four.)  What DOES leak is the RUN'S OWN EVIDENCE:
+#  `grahamUndefinedReason` reads '' -- "Graham is defined" -- on all 35 rows, which is false,
+#  and `graham_adverse_mask` and the `GRAHAM UNDEFINED` incidence banner both read that column.
+#  A future consumer of `grahamNumber` that does not divide by price would read the contaminated
+#  number with nothing to stop it.
+#
+#  THE FIX'S DELTA, MEASURED AS A CONTROLLED DIFFERENCE, and the two numbers differ for a reason
+#  worth stating.  A saved panel's `epsTTM`/`grahamNumber` were computed AT FETCH TIME on the
+#  full history, and `data_quality` has pruned rows since -- so re-deriving on the panel changes
+#  values for reasons that have nothing to do with the refusal.  Re-deriving BOTH sides (once on
+#  the pre-refusal frame, once on the post-refusal frame, both newest-first as the live path
+#  requires) cancels that entirely.  Per CUR3K panel, 2026-08-11 / 2026-08-13:
+#      `grahamNumber` finite -> NaN            25 / 25 rows
+#      `epsTTM`       finite -> NaN             0 /  0 rows   (no producer refuses its inputs)
+#      `price`        finite -> NaN            58 / 56 rows   -- and these are ALREADY NaN in
+#          the shipped pipeline, because `price` is itself in `PRICE_SCALE_REFUSE`.  The
+#          re-derivation makes them NaN for the RIGHT reason instead of by coincidence.
+#      no cell anywhere changes from one number to a DIFFERENT number, and none goes NaN ->
+#          finite: the sweep was run in both directions.
+#      `grahamUndefinedReason` changes on 58 / 56 rows: 25/25 from '' (a false "defined"),
+#          22/20 from `graham_undefined_negative_eps` and 11/11 from `graham_missing_inputs`,
+#          all to `GRAHAM_REASON_INPUT_REFUSED`.
+#      `graham_adverse_mask` rows UNCHANGED -- 19,068 -> 19,068 on CUR3K 08-11 and
+#          75,353 -> 75,353 on CUR6K 08-29, at BOTH arming settings.  It was -22 / -20 in the
+#          first version of this change and that delta was the F-1 defect: the reason precedence
+#          stripped `graham_undefined_negative_eps` off 371 rows / 97 sources (armed) and moved
+#          each from the 0.0 metric floor to the column median.  With the precedence corrected
+#          the re-stamp is score-neutral on the boundary decision, which is what a fix that only
+#          blanks a stale derived value should be.
+#      20 / 19 sources touched on the CUR3K panels, and zero of THOSE are in that panel's
+#          deployed top-100.  *** "NO TOP-100 EXPOSURE" WAS MEASURED ON CUR3K AND STATED AS
+#          GENERAL, WHICH IT IS NOT (review F-4).  On the CUR6K 2026-08-29 basis the deployed
+#          pool DOES intersect: `{ENH.OL}`, one source, whose 2016-04 and 2016-07
+#          `bookValuePerShare` (906.58 and 884.88, against 0.45-0.49 on its recent rows) are
+#          refused.
+#          THE **EFFECT** ON ITS SCORE IS NIL, AND THAT IS MEASURED, NOT ASSUMED.  Those two
+#          rows sit at POSITIONS 37 AND 38 of its 43-row newest-first frame, while the Stage-2
+#          scoring window is `head(16)` -- positions 0-15.  The refusal never enters the window:
+#          `grahamNumberToPrice` is 1.2609098919 both before and after the re-stamp, which is
+#          bit-for-bit the value the panel's own `postScoreMetric_raw` already carries.
+#          A review of this work reported the move as `35.608 -> 0.0`; THAT DOES NOT REPRODUCE
+#          on this panel through the real Stage-2 path, and it is recorded as not-reproduced
+#          rather than repeated -- the review's CORRECTION (the intersection is not empty) is
+#          right and is taken; the magnitude attached to it is not.
+#          NET: one deployed-pool SOURCE is touched, zero deployed-pool SCORES move. ***
+#  THE DIRECT MEASUREMENT OF THE DEFECT is the 35 rows above -- rows carrying a refused
+#  `bookValuePerShare` and a finite SHIPPED `grahamNumber`.  The controlled delta is 25 because
+#  on 10 of those 35 the re-derived baseline is itself NaN (post-prune history).  Both numbers
+#  are real; they answer different questions and are quoted with which.
+#
+#  THE FIX IS RE-DERIVATION, NOT A DEPENDENCY TABLE, and the difference matters for `epsTTM`:
+#  its TTM leg is a ROLLING SUM over `rpy` rows, so a refused `netIncome` on row k makes the
+#  metric undefined on rows k..k+rpy-1, not just row k.  A "blank the derived cell on the same
+#  row" table would under-propagate the moment `netIncome` acquires a refuser.  Running the same
+#  derivation code again on the blanked frame is correct by construction for any dependency
+#  shape, and it keeps ONE definition of each formula.
+#
+#  AND THE RE-DERIVED BLANKS MUST BE RECORDED, WHICH IS WHAT THIS FUNCTION IS FOR.  A cell that
+#  goes NaN without a report record and a stamp is INVISIBLE to `refusal_restore_map`, and
+#  `data_quality` PASS 1 reads that map to see pre-refusal values -- so an unrecorded blank
+#  would silently suppress a prefix deletion.  That is the second-order effect this file has
+#  already been bitten by twice (the refusal blinding `data_quality`'s deletion pass; the
+#  ingest coercion destroying the stamp), so the derived blanks join the same two artifacts the
+#  primary refusals use rather than getting a third mechanism.
+DERIVED_REFUSAL_RELATION_PREFIX = 'derived_from_refused:'
+
+
+def derived_refusal_relation(field):
+    """The relation label recorded for a derived cell blanked by re-derivation."""
+    return DERIVED_REFUSAL_RELATION_PREFIX + str(field)
+
+
+def record_derived_refusals(post, pre, fields, source_col='source', date_col='date'):
+    """Report rows for every `fields` cell that re-derivation turned NaN.  STAMPS `post`.
+
+    `pre` is the frame as it stood BEFORE the refusal pass (so `value` is the number a reader
+    has to be able to argue with) and `post` is the re-derived frame.  A cell counts only if it
+    was finite before and is NaN after: a cell that was already absent is a coverage gap, not
+    an abstention, and calling it one would inflate the refusal count with vendor holes.
+
+    ONLY NUMERIC DERIVED FIELDS BELONG HERE.  `grahamUndefinedReason` is re-derived alongside
+    `grahamNumber` and is deliberately NOT recorded: it is a LABEL that is always defined --
+    after re-derivation it reads `graham_missing_inputs`, which is the truthful statement that
+    an input is absent -- so there is no pre-refusal value to restore and nothing for
+    `data_quality` to read back.
+
+    Returns a frame in `_SANITY_REPORT_COLS` shape (empty, correctly-columned, when nothing
+    changed) for the caller to concatenate onto the pass's own report.
+    """
+    rec = []
+    if post is None or pre is None or not len(post):
+        return pd.DataFrame([], columns=_SANITY_REPORT_COLS)
+    #  OCCURRENCE INDEX, counted in frame order on the same key the primary records use --
+    #  `(source, date)` is NOT unique on this panel, so a restore map keyed without it hands
+    #  one twin the other's numbers (see `refusal_restore_map`).
+    occ, seen = {}, {}
+    if source_col in post.columns and date_col in post.columns:
+        for i, s, d in zip(post.index, post[source_col].astype(str),
+                           pd.to_datetime(post[date_col], errors='coerce')):
+            k = (s, d)
+            occ[i] = seen.get(k, 0)
+            seen[k] = occ[i] + 1
+    newly = {}
+    for f in fields:
+        if f not in post.columns or f not in pre.columns:
+            continue
+        a = pd.to_numeric(pre[f], errors='coerce')
+        b = pd.to_numeric(post[f], errors='coerce')
+        for idx in post.index[a.notna() & b.isna()]:
+            rec.append({'source': (post.at[idx, source_col]
+                                   if source_col in post.columns else ''),
+                        'date': (post.at[idx, date_col] if date_col in post.columns else ''),
+                        'occ': occ.get(idx, 0),
+                        'relation': derived_refusal_relation(f),
+                        'ratio': np.nan, 'field': f, 'value': a.at[idx],
+                        'level': ''})
+            newly.setdefault(idx, set()).add(f)
+    if newly:
+        existing = (post[SANITY_REFUSED_COLUMN].astype('object')
+                    if SANITY_REFUSED_COLUMN in post.columns
+                    else pd.Series('', index=post.index, dtype='object'))
+        existing = existing.where(existing.notna(), '')
+        for idx, fs in newly.items():
+            prev = {t for t in str(existing.at[idx]).split(_SANITY_REFUSED_SEP) if t}
+            existing.at[idx] = _SANITY_REFUSED_SEP.join(sorted(prev | fs))
+        post[SANITY_REFUSED_COLUMN] = existing
+    return pd.DataFrame(rec, columns=_SANITY_REPORT_COLS)
 
 
 def refusal_restore_map(report, source_col='source', date_col='date'):
@@ -1627,13 +2115,88 @@ def _normalise_refusal_date(v):
 #  falls too -- 4 -> 0, 50 -> 32, 52 -> 34, 16 -> 0, 20 -> 0 on the five panels in the order
 #  above.  The residual is the rows where two containment relations fire with NO spike witness,
 #  and there ordering genuinely cannot help.
-#  WHAT WOULD CLOSE THE REMAINING EIGHT, RECORDED AND DELIBERATELY NOT SHIPPED: when two
-#  containment/identity producers fire on the same row and their refused-field sets INTERSECT,
-#  the shared field is the one the evidence JOINTLY names, so refusing the INTERSECTION rather
-#  than the UNION would spare the rest.  That is a change to what "both sides are refused" MEANS
-#  -- the semantics this section's own docstring defends -- with unenumerated cases (an empty
-#  intersection, three-way agreement), and it is NOT MEASURED.  It is a design question, not an
-#  ordering bug, and it goes back to the CEO rather than into this patch.
+#  ---- Q-94: THE REMAINING EIGHT, DECIDED.  THE UNION STANDS, AND HERE IS WHY ------------
+#  THE ESCALATED QUESTION: when two containment/identity producers fire on the same row and
+#  their refused-field sets INTERSECT, should the pass refuse the INTERSECTION -- the field
+#  both name -- instead of the UNION?  (With `reads == refuses` for every relation in this
+#  table, "the intersection of their named fields" and "the field both name" are the SAME rule;
+#  they were escalated as two options and are one.)
+#
+#  ANSWER: NO, FOR ALL FOUR PAIRS -- AND IT IS AN ADJUDICATION, NOT A PREFERENCE.  Measured
+#  over five panels [CUR3K 2026-08-11 61,255 rows / 2,624 sources; CUR3K 2026-08-13 61,354 /
+#  2,629; NA1_EU1 2026-01-08 211,978 / 9,012; NA1_EU1 2026-01-09 186,722 / 8,106; NA1_EU1
+#  2025-12-10 215,288 / 9,155], rows on which BOTH members of a pair fire:
+#      PAIR (both directions are the same rows)                 pre-guard   post-guard
+#      balance_sheet_identity <-> current_liab_within_liab            12         12
+#      balance_sheet_identity <-> current_assets_within_assets        16          8
+#      balance_sheet_identity <-> ppe_within_assets                   28          6
+#      current_assets_within_assets <-> ppe_within_assets             19          6
+#  "post-guard" is after `_drop_relation_hits_the_spike_rule_already_explained`, which already
+#  breaks the tie wherever the spike rule has a verdict.  The eight directed couplings in the
+#  table above are these four pairs read both ways.
+#
+#  *** THE RESIDUAL POPULATION IS ONE SOURCE.  Twelve rows across the five panels carry two or
+#  more firing relations, and every one of them is `ALAQU.PA` -- the SAME six rows, on both
+#  CUR3K panels, and ZERO such rows on all three NA1_EU1 panels.  So the intersection rule
+#  would be a semantics change to the whole pass, decided by six rows of one nano-cap. ***
+#
+#  AND ON THOSE SIX ROWS THE INTERSECTION IS WRONG, WHICH IS THE ACTUAL FINDING.  ALAQU.PA's
+#  defect is MULTI-CELL: `totalAssets` AND `totalLiabilities` are both divided by 1,000 while
+#  `totalStockholdersEquity`, `totalCurrentAssets` and `totalCurrentLiabilities` are full-scale.
+#  Read 2015-10-01 (values verbatim):
+#      A       8,309          L    5,557.8        E   2,751,580
+#      TCA 7,312,510          TCL  5,546,770      PPE   148,596
+#  A x 1000 = 8.31e6 and L x 1000 + E = 5.56e6 + 2.75e6 = 8.31e6 -- the identity closes EXACTLY
+#  when BOTH of A and L are multiplied back, and closes for neither alone.  The intersection
+#  rule therefore fails in both of its two available shapes:
+#    * bsi + cl_in_l (2014-10, 2015-04).  Global intersection = {totalLiabilities}, so the rule
+#      refuses `totalLiabilities` and SPARES `totalAssets`.  But `totalAssets` is
+#      independently indicted on the same row by the producers' own evidence: A = 7,914 against
+#      L + E = 2.93e6, and TCA = 7.06e6 exceeds A by 892x.  THAT IS AN OVER-SPARE, and it is
+#      the exact failure mode the escalation asked about.
+#    * bsi + ca_in_a + cl_in_l + ppe_in_a (2015-10, 2016-04, 2017-04) and bsi + ca_in_a +
+#      cl_in_l (2016-10).  Global intersection = EMPTY.  A naive global intersection refuses
+#      NOTHING and the refusal disappears entirely -- strictly worse than the coupling.
+#  A PAIRWISE variant (each relation refuses the union of its intersections with the others)
+#  was built and measured: it spares 21 cells per CUR3K panel -- totalStockholdersEquity 6,
+#  totalCurrentLiabilities 6, totalCurrentAssets 4, propertyPlantEquipmentNet 3, totalAssets 2
+#  -- and keeps 10 (totalLiabilities 6, totalAssets 4).  The two spared `totalAssets` cells are
+#  the adjudicated over-spare above; on the alternating rows (2014-10, 2016-10) `PPE` is ALSO
+#  divided by 1,000 -- it escapes `ppe_within_assets` only because A is scaled by the same
+#  factor, which the ratio cancels -- so some of the spared TCA/TCL/PPE cells are corrupt too.
+#
+#  WHY THE INTERSECTION FAILS **IN PRINCIPLE** HERE, not just on this name: the rule's premise
+#  is that ONE corrupt cell explains both contradictions.  On a MULTI-CELL scale break it does
+#  not, and a multi-cell break is the common shape -- the same fact that makes the spike rule
+#  blind on contiguous corruption (see the rejected neighbour-relative ramp guard, and the
+#  ALMDG.PA note below where two consecutive rows are corrupt).
+#
+#  PER PAIR, THEN, WITH THE REASON:
+#    bsi <-> cl_in_l          UNION.  Both of its measured rows are the adjudicated over-spare:
+#                             the intersection is {totalLiabilities} and it spares a
+#                             `totalAssets` the same row's other numbers indict.
+#    bsi <-> ca_in_a          UNION.  Never fires alone on the measured population -- always
+#                             inside a 3- or 4-relation row whose global intersection is EMPTY,
+#                             where the rule has no answer.
+#    bsi <-> ppe_in_a         UNION.  Same, and additionally `PPE` is itself corrupt on two of
+#                             the rows where the relation does NOT fire, so sparing it on the
+#                             rows where it does would be sparing a cell we can show is wrong.
+#    ca_in_a <-> ppe_in_a     UNION.  Intersection {totalAssets} is the one case that looks
+#                             right in isolation -- but it never occurs in isolation here, and
+#                             refusing only `totalAssets` would leave the 892x TCA excess
+#                             unremarked while `data_quality` reads TCA as sound.
+#  A CONDITIONAL FORM WAS ALSO MEASURED AND IS NOT SHIPPED: refuse the intersection only when
+#  repairing that field via the identity (A* = |L+E|) clears every other firing relation on the
+#  row -- a genuine joint-explanation test rather than a coincidence of labels.  It holds on
+#  ZERO of the twelve rows, so it would ship as a no-op with an unmeasured false-spare surface.
+#  Recorded so the next reader does not rebuild it.
+#
+#  WHAT NONE OF THIS SETTLES: the union's collateral damage is REAL and is not being denied.
+#  `ppe_within_assets` still blanks a sound `propertyPlantEquipmentNet` off a corrupt
+#  `totalAssets` wherever the spike rule has no verdict.  What the measurement says is that the
+#  proposed remedy is worse on the only population that exists, not that there is no problem.
+#  `test_input_sanity.test_the_UNION_stands_on_the_mutual_containment_pairs` pins the
+#  adjudication as an executable fixture, so an intersection patch cannot ship silently.
 #
 #  THE SECOND DIRECTION, SWEPT.  This guard runs BEFORE
 #  `_drop_price_scale_on_already_refused_equity`, and the order is load-bearing: that guard asks
@@ -1839,9 +2402,17 @@ def refuse_impossible_cells(df, date_col='date', source_col='source', verbose=Fa
     #  the coupling: +2 price-scale hits on each NA1_EU1 panel, 0 on the other three.
     hits = _drop_relation_hits_the_spike_rule_already_explained(hits, verbose=verbose)
     hits = _drop_price_scale_on_already_refused_equity(hits, verbose=verbose)
+    #  EVERY PRODUCER MUST OFFER THE COLUMN, or `itertuples` yields rows with no `level`
+    #  attribute for the ones that do not and the report's own column goes ragged.  Filled with
+    #  '' rather than NaN so the CSV reads as "no level" and not as a missing measurement.
+    if 'level' not in hits.columns:
+        hits['level'] = ''
+    else:
+        hits['level'] = hits['level'].fillna('')
     out = df.copy()
     rec = []
     refused_by_row = {}
+    level_by_row = {}
     for h in hits.itertuples():
         for f in h.fields:
             if f not in out.columns:
@@ -1863,9 +2434,13 @@ def refuse_impossible_cells(df, date_col='date', source_col='source', verbose=Fa
                         #  suppress a break and therefore a whole prefix deletion.
                         'occ': _occ.get(h.row, 0),
                         'relation': h.relation, 'ratio': h.ratio, 'field': f,
-                        'value': df.at[h.row, f]})
+                        'value': df.at[h.row, f],
+                        'level': getattr(h, 'level', '') or ''})
             out.at[h.row, f] = np.nan
             refused_by_row.setdefault(h.row, set()).add(f)
+            _lvl = getattr(h, 'level', '') or ''
+            if _lvl:
+                level_by_row.setdefault(h.row, set()).add(_lvl)
     #  STAMP WHAT WAS REFUSED, so a downstream reader can tell an abstention from an absence.
     #  Merged with any existing value rather than overwritten: this function is idempotent by
     #  design (a refused cell is already NaN, so no relation fires on it a second time) and
@@ -1879,6 +2454,18 @@ def refuse_impossible_cells(df, date_col='date', source_col='source', verbose=Fa
             prev = {t for t in str(existing.at[row]).split(_SANITY_REFUSED_SEP) if t}
             existing.at[row] = _SANITY_REFUSED_SEP.join(sorted(prev | fields))
         out[SANITY_REFUSED_COLUMN] = existing
+    #  THE LEVEL STAMP (Q-74), in its OWN column -- see `SANITY_REFUSAL_LEVEL_COLUMN` for why it
+    #  is not folded into the field list.  Merged with any existing value on the same
+    #  idempotence grounds as the field stamp above.
+    if level_by_row:
+        _ex = (out[SANITY_REFUSAL_LEVEL_COLUMN].astype('object')
+               if SANITY_REFUSAL_LEVEL_COLUMN in out.columns
+               else pd.Series('', index=out.index, dtype='object'))
+        _ex = _ex.where(_ex.notna(), '')
+        for row, levels in level_by_row.items():
+            prev = {t for t in str(_ex.at[row]).split(_SANITY_REFUSED_SEP) if t}
+            _ex.at[row] = _SANITY_REFUSED_SEP.join(sorted(prev | levels))
+        out[SANITY_REFUSAL_LEVEL_COLUMN] = _ex
     report = pd.DataFrame(rec, columns=_SANITY_REPORT_COLS)
     if verbose and len(report):
         print('INPUT SANITY: refused %d cell(s) on %d row(s) across %d source(s) -- the '
@@ -1887,5 +2474,16 @@ def refuse_impossible_cells(df, date_col='date', source_col='source', verbose=Fa
               % (len(report), hits['row'].nunique(), report['source'].nunique()), flush=True)
         for rel, k in report['relation'].value_counts().items():
             print('    %-46s %5d cell(s)' % (rel, k), flush=True)
+        #  THE LEVEL BREAKDOWN (Q-74).  Printed only when a producer records one, and printed
+        #  as ROWS rather than cells because the level is a property of the row's refusal, not
+        #  of each of the four cells it blanks.
+        _lv = report[report['level'].astype(str) != '']
+        if len(_lv):
+            _rows = _lv.drop_duplicates(['source', 'date', 'occ', 'relation'])
+            print('    by level (rows, not cells -- one level per refused row):', flush=True)
+            for lv, k in _rows['level'].value_counts().items():
+                print('        %-38s %5d row(s) over %4d source(s)'
+                      % (lv, k, _rows.loc[_rows['level'] == lv, 'source'].nunique()),
+                      flush=True)
     out.index = _orig_index
     return out, report

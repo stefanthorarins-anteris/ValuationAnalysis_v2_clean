@@ -63,6 +63,19 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
     _safe_diagnose(_diagnose_inputs, bmtop, bstop, cdxtop)
 
     postBmRankingDict, postNewRankingDict = cdic.getPostDict()
+    #  ---- WHY EACH TYPE-D METRIC IS NaN, PER NAME (Q-97) ------------------------------
+    #  `{(source, metric): reason}`, filled by `_compute_ticker_metrics` and read by
+    #  `missing_data_fill_report` when it decides which fills the adverse-absence multiplier
+    #  may charge.  An OUT-PARAMETER threaded through the two call sites, deliberately not a
+    #  module-global accumulator and deliberately not a column on `postScoreMetric_df`:
+    #    * a module global would go stale across the six pools and across a PIT loop's anchors,
+    #      and the staleness would be silent;
+    #    * a STRING column on `postScoreMetric_df` would be handed to `normalizeAndDropNA`,
+    #      which z-scores every column but `source`, and to the share cap and the weight
+    #      vector -- a schema change to the scored frame for a diagnostic.
+    #  It is per-RUN and per-POOL by construction, which is the only scope in which it is
+    #  correct.
+    _nan_reasons = {}
     postScoreMetric_df = pd.DataFrame()
     postScoreMetric_df['source'] = bstop['source']
     postScoreMetric_df = pd.concat([postScoreMetric_df, pd.DataFrame(columns=postBmRankingDict.keys())], axis=1)
@@ -149,7 +162,8 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
 
         _compute_ticker_metrics(ticker, tempcdx, dcf, bstop, nq, tempcntr,
                                 postBmRankingDict, postNewRankingDict, postScoreMetric_df,
-                                rpy=rp.rows_per_year(freq_map, ticker))
+                                rpy=rp.rows_per_year(freq_map, ticker),
+                                nan_reasons=_nan_reasons)
 
         if tempcntr == 0:
             _safe_diagnose(_diagnose_first_ticker_metrics, ticker, postScoreMetric_df)
@@ -196,9 +210,14 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
     #  ranked CSV the CEO actually reads, without re-reading a dated file off disk (which
     #  would be a second source of truth, and would break on a re-run under a different date).
     #  STILL EMIT-ONLY: nothing is assigned back into any scored frame.
+    #  `nan_reasons` (Q-97) is what stops the adverse-absence multiplier charging a VENDOR GAP
+    #  or an arithmetic FLOOR as though it were a recent loss.  Passed rather than re-derived:
+    #  the reason is a by-product of the metric's own gates and cannot be recovered from the
+    #  z-scored frame.
     _fill_col_df, _fill_name_df = (
         _safe_diagnose(missing_data_fill_report, postScoreMetric_raw, postScoreMetric_df,
-                       weight_series, pool=(pool_label or 'general')) or (None, None))
+                       weight_series, pool=(pool_label or 'general'),
+                       nan_reasons=_nan_reasons) or (None, None))
 
     #  --- THE IMPUTATION LADDER (CEO, 2026-08-24) --------------------------------------
     #  HERE for the charge, because the penalty column is assembled ~40 lines below and a
@@ -671,7 +690,7 @@ def _fetch_ticker_dcf(ticker, baseurl, api_key, dcf_bulk_dict):
 
 def _compute_ticker_metrics(ticker, tempcdx, dcf, bstop, nq, tempcntr,
                             postBmRankingDict, postNewRankingDict, postScoreMetric_df,
-                            rpy=rp.DEFAULT_ROWS_PER_YEAR):
+                            rpy=rp.DEFAULT_ROWS_PER_YEAR, nan_reasons=None):
     """Compute every Stage-2 metric for one ticker and write it into
     postScoreMetric_df.  All formulas come from the shared stage2_metrics module
     (kept in lockstep with the offline reproduction); this function only decides
@@ -708,7 +727,14 @@ def _compute_ticker_metrics(ticker, tempcdx, dcf, bstop, nq, tempcntr,
     # `nq` is the head(n) averaging window the postBm/postNew ratio metrics use (16); the
     # mean-reversion baseline needs a full business cycle and is a different quantity. rpy
     # MUST be passed so that baseline spans the same calendar time for a semi-annual filer.
-    setv('EPStoEPSmean', sm.eps_to_eps_mean(tempcdx, rpy=rpy))
+    #  WHY IT IS NaN, IF IT IS (Q-97).  `stage2_metrics` decides and names the reason; this
+    #  site only records it, keyed by (source, metric).  `nan_reasons=None` collects nothing,
+    #  so the offline reproduction and every test caller are unchanged.
+    _eps_why = []
+    setv('EPStoEPSmean', sm.eps_to_eps_mean(tempcdx, rpy=rpy, reason=_eps_why))
+    if nan_reasons is not None:
+        nan_reasons[(ticker, 'EPStoEPSmean')] = (_eps_why[0] if _eps_why
+                                                 else sm.EPS_MEAN_REASON_COMPUTED)
     setv('marketCapRevQuants', tempcdx.mcapQuants.iloc[0])
     setv('tbVpRatio', sm.tbv_p_ratio(tempcdx, nq, rpy=rpy))
     setv('Altman-Z', sm.altman_z(tempcdx, rpy=rpy))
@@ -2193,8 +2219,45 @@ def imputation_ladder(name_df, penalty_book=None, pool_label=None, verbose=True)
     return excluded, n_charged
 
 
+#  ---- WHICH ABSENCES THE MULTIPLIER MAY CHARGE (Q-97) -----------------------------------
+#  `{metric: (reason vocabulary, the reasons that ARE adverse)}`, DERIVED from the metric's own
+#  module rather than restated here.  `postBoRank` must not hold an opinion about why a
+#  Stage-2 metric is NaN -- the metric computed it, and one fact stated in two places drifting
+#  apart is this repo's most-logged defect.
+ADVERSE_ABSENCE_REASONS = {
+    'EPStoEPSmean': (sm.EPS_MEAN_REASONS, sm.EPS_MEAN_ADVERSE_REASONS),
+}
+
+
+def _absence_is_adverse(source, col, nan_reasons):
+    """May the multiplier charge this (name, column) fill?  Default TRUE, deliberately.
+
+    THE DEFAULT IS THE PRE-Q-97 BEHAVIOUR AND THAT DIRECTION IS CHOSEN, NOT INHERITED.  A frame
+    with no reason available -- the offline reproduction, a hand-built test frame, any caller
+    that does not thread `nan_reasons` -- charges EXACTLY what it charged before, so this change
+    cannot silently zero a CEO ruling on a path nobody re-measured.  The multiplier is withheld
+    only where a reason is present AND says the absence is not adverse.  `missing_data_fill_report`
+    prints a NOT-MEASURED line when it has no reasons at all, on the same principle as
+    `imputation_ladder`'s missing-column banner: "no adverse absence" and "nobody looked" must
+    never read the same.
+
+    (`nan_policy.graham_adverse_mask` defaults the other way -- absent reason column means NOT
+    adverse -- and the asymmetry is deliberate: that function decides whether to WRITE A VALUE
+    into a metric on the strength of a reason, so a guess there puts a number where a gap is.
+    This one decides the size of a CHARGE that already exists.)
+    """
+    spec = ADVERSE_ABSENCE_REASONS.get(col)
+    if spec is None or not nan_reasons:
+        return True
+    _vocab, adverse = spec
+    got = nan_reasons.get((source, col))
+    if got is None or got == '':
+        return True
+    return got in adverse
+
+
 def missing_data_fill_report(raw_df, norm_df, weight_series, pool='general',
-                             csv=True, verbose=True):
+                             csv=True, verbose=True, nan_reasons=None):
     """WHERE THE fillna(0) IMPUTATION LANDS, per weighted column and per name.  EMITS ONLY.
 
     WHY IT HAS TO BE PRODUCED BY THE RUN (2026-08-01).  A missing metric is imputed by
@@ -2322,9 +2385,15 @@ def missing_data_fill_report(raw_df, norm_df, weight_series, pool='general',
             #  `adverse_imputed_weight_share` is for a HUMAN reading
             #  `MissingDataFillReport_<date>.csv`: the fraction of the vector that was filled
             #  on a column where absence IS the adverse fact.
+            #  `_absence_is_adverse` (Q-97) is what keeps a VENDOR GAP or an arithmetic FLOOR
+            #  out of this share.  Without it, `imp.iloc[i][c] and c in
+            #  ADVERSE_ABSENCE_MULTIPLIER` charges every NaN in an adverse-absence column as
+            #  though it were a recent loss -- which `all(eps > 0)` cannot distinguish, because
+            #  `NaN > 0` is also False.
             'adverse_imputed_weight_share': [
                 round(sum(abs(float(wser[c])) for c in wcols
-                          if imp.iloc[i][c] and c in ADVERSE_ABSENCE_MULTIPLIER)
+                          if imp.iloc[i][c] and c in ADVERSE_ABSENCE_MULTIPLIER
+                          and _absence_is_adverse(raw_df['source'].values[i], c, nan_reasons))
                       / sum(abs(float(wser[k])) for k in wcols), 4)
                 for i in range(len(raw_df))],
             #  `adverse_charge_uplift` is what the ladder ADDS to the share before converting
@@ -2336,12 +2405,40 @@ def missing_data_fill_report(raw_df, norm_df, weight_series, pool='general',
                 round(sum(abs(float(wser[c]))
                           * (float(ADVERSE_ABSENCE_MULTIPLIER[c]) - 1.0)
                           for c in wcols
-                          if imp.iloc[i][c] and c in ADVERSE_ABSENCE_MULTIPLIER)
+                          if imp.iloc[i][c] and c in ADVERSE_ABSENCE_MULTIPLIER
+                          and _absence_is_adverse(raw_df['source'].values[i], c, nan_reasons))
                       / sum(abs(float(wser[k])) for k in wcols), 6)
                 for i in range(len(raw_df))],
         })
 
         if verbose:
+            #  ---- THE ADVERSE-ABSENCE REASON SPLIT, OR THE FACT THAT NOBODY LOOKED (Q-97) --
+            #  An unmeasured rate and a zero rate are different facts, and this file already
+            #  makes that distinction twice (`imputation_ladder`'s missing-column banner and
+            #  its missing-report banner).  A caller that does not thread `nan_reasons` charges
+            #  every fill in an adverse-absence column as adverse -- the pre-Q-97 behaviour --
+            #  and that must be VISIBLE rather than inferred from an absent line.
+            _adv_cols = [c for c in wcols if c in ADVERSE_ABSENCE_MULTIPLIER]
+            if _adv_cols and not nan_reasons:
+                print('    ADVERSE-ABSENCE REASONS [pool=%s]: NOT MEASURED -- no `nan_reasons` '
+                      'was supplied, so every fill on %s is charged as ADVERSE, exactly as '
+                      'before the reason stamp. NOT a finding that every such fill is a recent '
+                      'loss; a vendor gap or the EPS_MEAN_FLOOR_FRAC floor would be charged '
+                      'identically.' % (pool, ', '.join(_adv_cols)), flush=True)
+            elif _adv_cols:
+                _by = {}
+                for c in _adv_cols:
+                    for i, s in enumerate(raw_df['source'].values):
+                        if not imp.iloc[i][c]:
+                            continue
+                        _r = nan_reasons.get((s, c)) or 'unknown'
+                        _by['%s/%s' % (c, _r)] = _by.get('%s/%s' % (c, _r), 0) + 1
+                _spared = sum(v for k, v in _by.items()
+                              if k.split('/', 1)[1] not in
+                              ADVERSE_ABSENCE_REASONS.get(k.split('/', 1)[0], ((), ()))[1])
+                print('    ADVERSE-ABSENCE REASONS [pool=%s]: fills by reason %s; %d of them '
+                      'are NOT adverse and are charged at x1.0 (Q-97).'
+                      % (pool, _by or '{}', _spared), flush=True)
             worst = col_df.dropna(subset=['fill_effect']).reindex(
                 col_df['fill_effect'].abs().sort_values(ascending=False).index).head(4)
             n_any = int((name_df['n_imputed_cols'] > 0).sum())

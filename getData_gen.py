@@ -1531,11 +1531,24 @@ def forceNumOnDf(df):
     #                     the containment paragraph, since all three read this one column.
     #                     Named from the constant, never as a literal, so the producer and
     #                     this list cannot drift.
+    #   sanityRefusalLevel    which LEVEL of the price-scale rule fired on this row and
+    #                     whether the independent share-count witness corroborated it (Q-74,
+    #                     `nan_policy.SANITY_REFUSAL_LEVEL_COLUMN`).  DIAGNOSTIC, not
+    #                     load-bearing -- nothing branches on it -- but it is the run's only
+    #                     record of an adjudication that CANNOT be reconstructed afterwards:
+    #                     486 of the 839 rows in the 2026-09-01 refusal report no longer exist
+    #                     in the saved panel, so a post-hoc reader can re-derive the witness
+    #                     for at most 42% of refusals.  Coerced to NaN here, the disclosure is
+    #                     gone from the panel and only the run log has it.
+    #                     `test_every_declared_STAMP_column_is_in_the_ingest_passthrough_list`
+    #                     derives its check from this module's `*_COLUMN` constants, so this
+    #                     entry is required rather than optional.
     import nan_policy as _npol_passthrough
     for _passthrough in ('reportedCurrency', 'period', 'fillingDate', 'acceptedDate',
                          'periodEndDate', 'grahamUndefinedReason',
                          'reportingFrequency', 'reportingFrequencyConflict',
-                         _npol_passthrough.SANITY_REFUSED_COLUMN):
+                         _npol_passthrough.SANITY_REFUSED_COLUMN,
+                         _npol_passthrough.SANITY_REFUSAL_LEVEL_COLUMN):
         if _passthrough in dftemp.columns:
             preserve.add(_passthrough)
 
