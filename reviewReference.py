@@ -527,9 +527,53 @@ METRIC_BASIS = {
                          'Non-positive or absent endpoints are REFUSED',
     'CycleHeat': 'self-normalised z, capped [-3,3] (unitless)',
     'grahamNumberToPrice': 'ratio of trailing-year Graham to price (unitless)',
-    'bVpRatio': 'stock/stock ratio (unitless)',
-    'tbVpRatio': 'stock/stock ratio (unitless)',
-    'currentRatio': 'stock/stock ratio (unitless)',
+    #  =========================================================================== #
+    #  THESE THREE NAME THEIR **WINDOW**, NOT JUST THEIR DIMENSION                  #
+    #  (reviewer S2-4, 2026-09-07)                                                  #
+    #  =========================================================================== #
+    #  All three used to read `'stock/stock ratio (unitless)'`, which names the
+    #  DIMENSION and says nothing about the window -- so the legend could not
+    #  disambiguate the one thing a reader actually collides with.
+    #
+    #  THE CASE, MEASURED ON THE SHIPPED 2026-09-01 RUN.  `MGY` publishes THREE
+    #  current ratios across three artifacts, all from the SAME panel column:
+    #
+    #      RawMetricsTop100  1.8197  mean of the newest 16 rows of `currentRatio`
+    #      AggScoreTop100    0.9591  newest row, totalCurrentAssets/totalCurrentLiabs
+    #      deck              0.96    the CSV's number, printed RED (< 1.0)
+    #      PresentationTop20 1.5361  FMP's FY2025 annual row (fixed by Q-96)
+    #
+    #  Reproduced exactly: `sm.postbm_metric('currentRatio', 'currentRatio', panel, 16,
+    #  rpy=4)` = 1.819686577417519, and the newest 20 vendor rows begin
+    #  0.9591, 1.1003, 1.5361, ... -- so the run's own vendor field AGREES with our
+    #  quotient on the newest row (both 0.9591) and every divergence in sight is a
+    #  DIFFERENT WINDOW OF ONE COLUMN.  A four-year mean of a deteriorating liquidity
+    #  series reads healthy while the current quarter is a red flag, and the legend
+    #  said only "unitless".
+    #
+    #  THE NUMBER IS NOT ASSERTED HERE, IT IS PINNED.  The window is
+    #  `reporting_period.scale_window(stage2_metrics.window_quarters(key, nq), rpy)`,
+    #  i.e. the run's own `-nrperiods` scaled to the filer's frequency -- so `16` is the
+    #  DEFAULT and not a constant.  `test_display_basis.
+    #  test_the_METRIC_BASIS_window_MATCHES_the_stage2_registry` recomputes it from the
+    #  registry and fails if this text goes stale, which is the same
+    #  duplicate-and-enforce trade `conftest` makes for its guarded paths.
+    'bVpRatio': ('stock/stock ratio (unitless) -- MEAN over the Stage-2 SCORING WINDOW '
+                 '(STAGE2_METRIC_SPEC window basis `scoring`: the run\'s -nrperiods, '
+                 'rpy-scaled; 16 rows on a quarterly filer at the default). NOT a '
+                 'point-in-time reading, and NOT the reciprocal of any published P/B'),
+    'tbVpRatio': ('stock/stock ratio (unitless) -- MEAN over the Stage-2 SCORING WINDOW '
+                  '(as bVpRatio: the run\'s -nrperiods, rpy-scaled; 16 rows on a '
+                  'quarterly filer at the default). NOT a point-in-time reading'),
+    'currentRatio': ('stock/stock ratio (unitless) -- MEAN of the panel\'s own '
+                     '`currentRatio` column over the Stage-2 SCORING WINDOW (the run\'s '
+                     '-nrperiods, rpy-scaled; 16 rows on a quarterly filer at the '
+                     'default). *** THIS IS NOT THE NUMBER IN AggScoreTop100, THE DECK OR '
+                     'THE XLSX ***: those publish the NEWEST ROW\'s '
+                     'totalCurrentAssets/totalCurrentLiabilities (postBo.'
+                     '_current_ratio_panel_table). MGY, 2026-09-01: 1.8197 here, 0.9591 '
+                     'there -- one column, two windows, and only the newest row is '
+                     'comparable to the deck\'s 1.0 solvency line'),
     'grossProfitMargin': 'same-period flow/flow ratio (unitless)',
     'incomeQuality': 'same-period flow/flow ratio (unitless)',
     'moatScore': 'count 0-11 over ANNUALIZED comparators (unitless)',
@@ -581,6 +625,84 @@ def _merge_moat(raw_pools, moatdf):
 # --------------------------------------------------------------------------- #
 #  LIVE emission (called from postBo.writeResWrapper)                         #
 # --------------------------------------------------------------------------- #
+#  =========================================================================== #
+#  WHAT A LIVE RUN WILL WRITE, DECIDED BEFORE IT WRITES ANY OF IT               #
+#  (register Q-95, CEO ruling of 2026-09-03 applied)                            #
+#  =========================================================================== #
+#  THE HOLE THIS CLOSES.  On 2026-09-03 `postBo.writeResWrapper` was changed to DECLARE
+#  every deliverable BEFORE attempting its write, so a write that fails leaves a
+#  declared-but-absent file and `deliverables.audit_deliverables` reports it MISSING and
+#  the run exits 2.  These two files escaped: `emit_live` returned its filenames AFTER
+#  `to_csv` returned, so a failure REMOVED THEM FROM THE DECLARATION -- and the audit's
+#  expected set IS that declaration, so their absence was, in `deliverables`' own words,
+#  invisible to it.  Both residuals are recorded in that module's "WHAT THE AUDIT CANNOT
+#  DETECT" block, which also names the correct fix: return the intended names before
+#  writing them, HERE, because re-deriving them in `postBo` would be the
+#  second-enumeration defect (`conftest._EVIDENCE_GLOBS` vs `Sbocker.allowlist_patterns`)
+#  that this repo has now logged twice.
+#
+#  WHY IT HAS TO BE THIS FUNCTION AND NOT A CONSTANT.  Whether these files exist AT ALL is
+#  decided by THREE preconditions -- cohort labels, a captured raw-metric frame, and full
+#  cohort membership -- and a pre-carve run legitimately produces neither file.  A caller
+#  that guessed the names would declare two files a legitimate run was never going to
+#  write, i.e. it would turn a correct run into an exit-2.  So the preconditions and the
+#  names stay in ONE place and the plan is what leaves it.
+#
+#  ONE ENUMERATION, ENFORCED BY CONSTRUCTION: `emit_live` does not spell the names itself
+#  any more, it calls this and writes to what it is given.  There is no second copy of
+#  either the names or the gate to drift.
+_ARTIFACT_KINDS = ('RawMetricsTop100', 'CohortMetricStats')
+
+
+def artifact_name(kind, date_str, datasource):
+    """`<kind>-<date>_<datasource>.csv` -- the ONE place either artifact's name is spelled.
+
+    Used by `plan_live` (the live declaration) AND by `emit_from_saved` (the hand-run
+    recompute), which had its own copy of both format strings.  Two copies of a filename in
+    one module is the same second-enumeration defect one layer down, and the live path's
+    fix would have made it worse by adding a third.
+    """
+    return '%s-%s_%s.csv' % (kind, date_str, datasource)
+
+
+def plan_live(resdic, fidag, datasource, tickerfilter, out_dir='.'):
+    """What `emit_live` INTENDS to write, decided from `resdic` alone and WITHOUT writing.
+
+    Returns `{'files': [...], 'skip_reason': None}` -- or `{'files': [], 'skip_reason':
+    '<one sentence>'}` when a precondition is not met, which is a legitimate outcome on a
+    pre-carve run and NOT a failure.
+
+    THE CALLER DECLARES `files` BEFORE CALLING `emit_live`, so a write (or a computation)
+    that then fails leaves a declared-but-absent deliverable for the end-of-run audit.
+    `emit_live` calls this itself, so the two can never disagree about either the names or
+    the gate.
+
+    IT DOES NO I/O, NO NETWORK AND NO PANDAS WORK -- three key lookups, two emptiness tests
+    and two `str.format`s.  That is deliberate and it is the residual: a plan that raised
+    would declare nothing, exactly as a side-list whose FRAME PREPARATION raises is not
+    declared today.  Keeping this function down to lookups is what makes that residual
+    small enough to state rather than guard.
+    """
+    labels = resdic.get('carveout_labels')
+    if labels is None:
+        return {'files': [], 'skip_reason':
+                'carve absent (pre-carve run) -> no cohort labels to produce cohort '
+                'reference artifacts from'}
+
+    top_raw_pool = resdic.get('postScoreMetric_raw')
+    if top_raw_pool is None or top_raw_pool.empty:
+        return {'files': [], 'skip_reason':
+                'no captured raw metrics (postScoreMetric_raw absent or empty)'}
+
+    if not resdic.get('carve_full_membership'):
+        return {'files': [], 'skip_reason':
+                'full cohort membership absent (carve_full_membership)'}
+
+    return {'files': [os.path.join(out_dir, artifact_name(kind, fidag, datasource))
+                      for kind in _ARTIFACT_KINDS],
+            'skip_reason': None}
+
+
 def emit_live(resdic, fidag, datasource, tickerfilter, out_dir='.'):
     """Write ARTIFACTS 1-3 for a LIVE run.
 
@@ -592,25 +714,21 @@ def emit_live(resdic, fidag, datasource, tickerfilter, out_dir='.'):
     GATE: needs cohort labels + full membership -> returns [] with a printed note when
     carve is absent (a pre-carve run cannot produce cohort labels).  Returns the list of
     written filenames (for the Drive-transfer sync).
+
+    THE FILENAMES AND THE GATE COME FROM `plan_live` (register Q-95) so a caller can
+    DECLARE them before this runs.  Nothing here re-spells either.
     """
     import time
+    plan = plan_live(resdic, fidag, datasource, tickerfilter, out_dir=out_dir)
+    if plan['skip_reason'] is not None:
+        print('reviewReference: %s -> skipping reference artifacts.' % plan['skip_reason'],
+              flush=True)
+        return []
+    f1, f2 = plan['files']
+
     labels = resdic.get('carveout_labels')
-    if labels is None:
-        print("reviewReference: carve absent (pre-carve run) -> skipping cohort "
-              "reference artifacts (no cohort labels to produce them).", flush=True)
-        return []
-
     top_raw_pool = resdic.get('postScoreMetric_raw')
-    if top_raw_pool is None or top_raw_pool.empty:
-        print("reviewReference: no captured raw metrics (postScoreMetric_raw absent) "
-              "-> skipping reference artifacts.", flush=True)
-        return []
-
     membership = resdic.get('carve_full_membership')
-    if not membership:
-        print("reviewReference: full cohort membership absent (carve_full_membership) "
-              "-> skipping reference artifacts.", flush=True)
-        return []
 
     moatdf = resdic.get('moatdf')
     # ARTIFACT 2/3 distributions: FULL carved+size-floored membership, recomputed from
@@ -629,13 +747,31 @@ def emit_live(resdic, fidag, datasource, tickerfilter, out_dir='.'):
     art1, art2 = build(dist_pools, top_rank_df, labels, top_raw_pool=top_raw_pool,
                        with_percentiles=True)
 
-    f1 = os.path.join(out_dir, f'RawMetricsTop100-{fidag}_{datasource}.csv')
-    f2 = os.path.join(out_dir, f'CohortMetricStats-{fidag}_{datasource}.csv')
-    _stamp_basis(art1).to_csv(f1, index=False)
-    _stamp_basis(art2).to_csv(f2, index=False)
-    print(f'Review-reference artifacts written: {os.path.basename(f1)}, '
-          f'{os.path.basename(f2)} (READ-ONLY; not fed back into scoring).', flush=True)
-    return [f1, f2]
+    #  ONE GUARD PER FILE, so a failure on the first does not silently abandon the second
+    #  -- the same shape `writeResWrapper`'s side-list loop was given on 2026-09-03, and
+    #  for the same reason.  BOTH names are already declared by the caller, so a raise here
+    #  leaves a declared-but-absent deliverable and the end-of-run audit exits 2.  It is
+    #  RE-RAISED after both attempts rather than swallowed: the caller's `except` prints the
+    #  stage banner, and a stage that fails silently while its files are declared would
+    #  report the absence without ever saying why.
+    written, failures = [], []
+    for path, frame in ((f1, art1), (f2, art2)):
+        try:
+            _stamp_basis(frame).to_csv(path, index=False)
+            written.append(path)
+        except Exception as _we:
+            failures.append((path, _we))
+            print('!!! REVIEW-REFERENCE ARTIFACT FAILED TO WRITE: %s (%s: %s). It is '
+                  'DECLARED, so the end-of-run deliverable audit will report it MISSING '
+                  'and the run will exit 2.'
+                  % (os.path.basename(path), type(_we).__name__, _we), flush=True)
+    if written:
+        print('Review-reference artifacts written: '
+              + ', '.join(os.path.basename(p) for p in written)
+              + ' (READ-ONLY; not fed back into scoring).', flush=True)
+    if failures:
+        raise failures[0][1]
+    return written
 
 
 # --------------------------------------------------------------------------- #
@@ -655,8 +791,16 @@ def _saved_membership(dmdic):
     if dmdic.get('carveout_labels') is None:
         return None
     import carveOut as co
+    #  `replay_label` -- register Q-93.  This path RE-DERIVES a carve from a SAVED pickle,
+    #  possibly weeks after the run that made it, using whatever sector/industry pickles are
+    #  on disk today.  Writing that carve's evidence to `DedupSurvivorReport_<today>.csv`
+    #  would overwrite the evidence of TODAY's production run with a reconstruction of an
+    #  older one -- the same class of clobber as the analysis suite's replay passes, from a
+    #  hand-run tool.  The label carries the saved run's own date stamp.
     carve = co.partition_universe(dmdic['BoScore_df'], dmdic['cdx_df'],
-                                  dmdic.get('Tickers_df'), mcap_floor=25e6, cohort_head=25)
+                                  dmdic.get('Tickers_df'), mcap_floor=25e6, cohort_head=25,
+                                  replay_label='savedmembership_%s'
+                                               % (dmdic.get('date_created') or 'saved'))
     return {'general': list(carve['general']['source']),
             **{lab: list(cs['source']) for lab, cs in carve['cohorts'].items()}}
 
@@ -720,11 +864,15 @@ def emit_from_saved(dmdic, out_dir='.', date_str=None, datasource=None):
                 "-- they cannot be produced without cohort membership.")
         case = 3
 
-    f1 = os.path.join(out_dir, f'RawMetricsTop100-{date_str}_{datasource}.csv')
+    #  NAMED BY `artifact_name`, NOT BY A SECOND COPY OF THE FORMAT STRING.  This function
+    #  had its own two f-strings; `plan_live` would have made a third.  `date_str` here is
+    #  the SAVED run's stamp (or 'saved'), not today's -- the semantics differ from the live
+    #  path, the SPELLING must not.
+    f1 = os.path.join(out_dir, artifact_name(_ARTIFACT_KINDS[0], date_str, datasource))
     _stamp_basis(art1).to_csv(f1, index=False)
     files.append(f1)
     if art2 is not None:
-        f2 = os.path.join(out_dir, f'CohortMetricStats-{date_str}_{datasource}.csv')
+        f2 = os.path.join(out_dir, artifact_name(_ARTIFACT_KINDS[1], date_str, datasource))
         _stamp_basis(art2).to_csv(f2, index=False)
         files.append(f2)
 

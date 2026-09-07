@@ -56,6 +56,14 @@ def _carve(monkeypatch, tmp_path, pool, bo, cdx, tickers, dv_by_symbol, **kw):
                             'dollarVolume_basis': ['2026-08-21|USD' if s in dv_by_symbol
                                                    else 'no-reading' for s in syms]}))
     kw.setdefault('dollarvol_floor', co.DOLLAR_VOLUME_FLOOR_USD)
+    #  `replay_label=None` -- THIS HELPER IS EXERCISING THE PRODUCTION WRITER (register
+    #  Q-93).  Since the replay split, `partition_universe` DEFAULTS to the replay path
+    #  (`output/replay/<kind>_<date>_replay_<label>.csv`) so an offline caller cannot
+    #  clobber the run's evidence by forgetting a parameter; the floor tests below glob the
+    #  PRODUCTION basename in `tmp_path`, and the floor's one live caller
+    #  (`postBo.postBoWrapper`) is a production caller, so this helper says so explicitly
+    #  rather than asserting on whichever path the default happens to be.
+    kw.setdefault('replay_label', None)
     return co.partition_universe(bo, cdx, tickers, dedup=False, **kw)
 
 
@@ -133,6 +141,15 @@ def test_the_floor_runs_BEFORE_THE_DEDUP_so_an_issuer_keeps_its_TRADABLE_line(tm
     dv['LIQ'] = 3_000_000.0
     dv['THIN'] = 400_000.0
     monkeypatch.chdir(tmp_path)
+    #  ISOLATE `EVIDENCE_DIR`, NOT JUST THE CWD -- this test calls `partition_universe`
+    #  DIRECTLY instead of through `_carve` above, so it never got the helper's redirect,
+    #  and with `dedup=True` it writes a `DedupSurvivorReport`.  It has been dropping that
+    #  file into the REPO on every run since Q-29 made `EVIDENCE_DIR` CWD-independent; the
+    #  guard refused it every time and NOBODY SAW THE REFUSAL, because `RepoWriteBlocked`
+    #  was a `RuntimeError` and `carveOut`'s `except Exception` turned it into one WARNING
+    #  line (reviewer S2-3, fixed 2026-09-07 -- this failure is that fix finding its first
+    #  real caller).
+    monkeypatch.setattr(co._tu, 'EVIDENCE_DIR', str(tmp_path))
     monkeypatch.setattr(co, '_load_sector_map', lambda *a, **k: {s: 'Technology' for s in pool})
     monkeypatch.setattr(co, '_load_industry_map', lambda *a, **k: {s: 'Software' for s in pool})
     monkeypatch.setattr(co, 'dollar_volume_frame',

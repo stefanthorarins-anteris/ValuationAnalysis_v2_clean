@@ -132,3 +132,18 @@ pick_log.csv
 # swept into a commit. They are `real_prices*` under another name -- the standing rule is that
 # those never enter git. Untracked 2026-08-31; the files themselves are untouched on disk.
 temp/
+
+# ---- Replay/PIT carve evidence (register Q-93, 2026-09-07) ----
+# `carveOut.partition_universe` writes an offline/PIT pass's evidence here instead of over
+# the run's own `DedupSurvivorReport_<date>.csv` / `CurrencyFloorFlips_<date>.csv` (the
+# analysis suite wrote the production path ELEVEN times on the 2026-09-01 run and the last
+# one won).  Same class as every other rule in this file: dated, regenerated every run, and
+# it names universe members -- so never commit.
+#
+# IT IS AT THE ROOT AND NOT UNDER `output/` ON PURPOSE: `output/` is in
+# `Sbocker.allowlist_dirs` and the copy is a RECURSIVE `shutil.copytree`, so anything under
+# it ships to Drive.  A root-level directory that is NOT in `allowlist_dirs` is the only
+# spelling where "this does not travel" is structural rather than a rule somebody has to
+# maintain.  A test dropping one is caught by `conftest` RULE E's directory rule, NOT by
+# `git status` -- which is the whole reason this line is safe.
+replay_evidence/

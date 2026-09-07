@@ -156,6 +156,38 @@ def test_RULE_E_is_SCOPED_TO_THE_ROOT_and_does_not_police_subdirectories(
     assert inner.exists()
 
 
+def test_RULE_E_replay_directory_MATCHES_carveOuts_constant():
+    """RULE E's DIRECTORY half is the guard's SECOND hand-maintained value, so it gets the
+    same treatment as the first (register Q-93, 2026-09-07).
+
+    `conftest._GUARDED_REPLAY_DIR` duplicates `carveOut.REPLAY_EVIDENCE_SUBDIR` rather than
+    importing it, for the reason the module header gives: `conftest` loads BEFORE
+    collection, and `_guard_classify` runs on EVERY `open()` in the suite, so it is the
+    worst place in the repo to put an import of the pipeline.
+
+    THE DRIFT RISK IS NOT HYPOTHETICAL -- THE CONSTANT HAS ALREADY MOVED ONCE.  It was
+    `output/replay` for about an hour on 2026-09-07 and had to move to `replay_evidence`
+    because `output/` is in `Sbocker.allowlist_dirs` and the transfer copies it with a
+    RECURSIVE `shutil.copytree`, so everything under it ships to Drive.  Had this test not
+    existed, that move would have left the guard pointed at a directory nothing writes to
+    any more -- a guard that is green because it is aimed at nothing, which is worse than no
+    guard.
+
+    IMPORTED, not parsed, unlike the `Sbocker` test above: `carveOut` is already imported by
+    most of this suite, so there is no extra import graph to pay for here."""
+    import carveOut as co
+    assert _guard._GUARDED_REPLAY_DIR == co.REPLAY_EVIDENCE_SUBDIR, (
+        'conftest RULE E guards %r while carveOut writes to %r -- the guard is aimed at a '
+        'directory nothing uses'
+        % (_guard._GUARDED_REPLAY_DIR, co.REPLAY_EVIDENCE_SUBDIR))
+    #  ... and the rule actually fires on a path built by the real writer, which is the
+    #  thing the equality above is a proxy for.
+    real = co.evidence_csv_path('DedupSurvivorReport', 'depthgrid_buy2021',
+                                base_dir=REPO, stamp='2026-09-01')
+    why = _guard._guard_classify(real, 'write')
+    assert why and 'RULE E' in why, (real, why)
+
+
 def test_RULE_E_covers_every_CSV_in_the_transfer_manifest():
     """RULE E is the guard's ONE hand-maintained list, so it is the guard's one place to
     rot.  It rotted immediately: `ShareCapReport_*.csv` was added to the pipeline on
@@ -232,9 +264,23 @@ def test_the_guard_ALLOWS_an_untracked_non_evidence_write_inside_the_repo():
 #  asserts the repo survives it.
 def test_the_REAL_currency_exclusion_writer_cannot_clobber_the_TRACKED_status_csv(
         tmp_path, monkeypatch, capsys):
-    """`cx.write_status` is documented "Never raises", so the guard's refusal arrives as a
-    swallowed warning and a `None` return -- which is the RIGHT shape: a test that forgot
-    to isolate itself now writes nothing instead of destroying the run's evidence.
+    """`cx.write_status` is documented "Never raises" and wraps its write in
+    `except Exception` -- so THE REFUSAL USED TO ARRIVE AS A SWALLOWED WARNING.  This test
+    asserted that shape and called it right, on the grounds that a test which forgot to
+    isolate itself writes nothing instead of destroying the run's evidence.
+
+    *** THAT PREMISE WAS HALF WRONG AND IT IS NOW INVERTED (reviewer, S2-3, 2026-09-07). ***
+    Blocking the write was only ever half the job.  All TEN evidence writers wrap in
+    `except Exception`, so while `RepoWriteBlocked` was a `RuntimeError` every guard refusal
+    in the whole suite came out as one `WARNING:` line and the suite went green -- which is
+    precisely how a 13.6 MB replay report went unseen for a full `test_universes.py` run,
+    with `output/` gitignored so `git status` could not catch it either.  The class is now a
+    `BaseException`, so the refusal PROPAGATES out of the writer and errors the test that
+    caused it.
+
+    THIS CHANGES NO PRODUCTION CONTRACT.  `RepoWriteBlocked` is defined in `conftest` and
+    exists only under pytest; `cx.write_status` still never raises in a run.  What changed
+    is what a TEST sees, which is the only place the guard has ever fired.
 
     THE RUN DATE IS PASSED EXPLICITLY, not taken from the clock.  Aiming this at "today"
     made it a RULE T test only on days when a run had already produced today's file; the
@@ -249,13 +295,25 @@ def test_the_REAL_currency_exclusion_writer_cannot_clobber_the_TRACKED_status_cs
     before = io.open(target, 'rb').read()
     try:
         monkeypatch.chdir(tmp_path)          # the isolation that USED to be sufficient
-        got = cx.write_status([{'status': 'EXCLUDED', 'currency': 'ARS', 'source': 'BMA',
-                                'note': 'guard test'}], run_date=run_date)
-        assert got is None, 'the writer reported success -- it wrote somewhere'
-        out = capsys.readouterr().out
-        assert 'RepoWriteBlocked' in out, (
-            'the refusal must be VISIBLE, not merely effective: %r' % out[-400:])
+        #  THE REFUSAL IS THE EXCEPTION NOW, THROUGH the writer's own `except Exception`.
+        #  This is strictly stronger than the printed-warning assertion it replaces: a
+        #  warning can be swallowed by a caller, buried in 5,000 lines of log, or (as
+        #  happened) simply never read, and a test that only checks for one goes green
+        #  while the thing it guards is quietly happening.
+        with pytest.raises(_guard.RepoWriteBlocked) as ei:
+            cx.write_status([{'status': 'EXCLUDED', 'currency': 'ARS', 'source': 'BMA',
+                              'note': 'guard test'}], run_date=run_date)
+        assert 'RULE T' in str(ei.value), str(ei.value)
         assert io.open(target, 'rb').read() == before, 'the tracked status CSV changed'
+        #  ... AND THE WRITER'S OWN WARN-AND-CONTINUE PATH DID NOT RUN.  That line
+        #  (`[currency_exclusions] WARNING: status CSV not written`) is what the refusal
+        #  used to degrade into, and its ABSENCE is the proof the exception went past the
+        #  `except Exception` rather than into it.  Asserted on the real string the writer
+        #  emits, not on a substring that cannot appear -- an assertion that cannot fail is
+        #  the defect class this batch was reviewed for (instance #36).
+        assert 'status CSV not written' not in capsys.readouterr().out, (
+            'the refusal was still swallowed into a warning -- RepoWriteBlocked is being '
+            'caught by an `except Exception` somewhere')
     finally:
         #  The guard is (correctly) refusing to let this test write that path, so the
         #  restore has to step outside it.  This is the ONLY sanctioned use of the hatch.

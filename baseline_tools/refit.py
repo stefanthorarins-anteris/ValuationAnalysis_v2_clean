@@ -264,8 +264,13 @@ def build_anchor(dmdic, buy, eval_, price_source, topn_pool=100):
     # running from a subdirectory produced it.  A fit on a substituted universe is worthless
     # and indistinguishable from a good one, so refuse.
     try:
+        #  `replay_label` -- register Q-93.  A refit fits on a POINT-IN-TIME pool, so its
+        #  carve evidence is not the run's and must not land on the run's filenames.  The
+        #  buy anchor is in the label so successive `build_anchor` calls do not overwrite
+        #  each other's replay evidence either.
         carve = co.partition_universe(bs, cdx_pit, dmdic.get("Tickers_df"),
-                                      mcap_floor=25e6, cohort_head=25)
+                                      mcap_floor=25e6, cohort_head=25,
+                                      replay_label='refit_%s' % D.strftime('%Y-%m-%d'))
         general = carve["general"]
         carve_ok = True
     except Exception as e:

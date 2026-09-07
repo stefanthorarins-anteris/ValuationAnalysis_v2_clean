@@ -482,35 +482,123 @@ def test_the_CSV_contains_the_conflicting_sources(tmp_path, monkeypatch):
     assert set(df["by_period"]) == {"quarterly", "semiannual"}
 
 
-def test_only_the_UNIVERSE_WIDE_site_writes_the_CSV(tmp_path, monkeypatch):
-    """Four sites call frequency_by_source(verbose=True) on DIFFERENT pools.  If each wrote the
-    shared filename, the last to run -- usually a narrow pool with nothing to report -- would
-    clobber the universe-wide list.  csv defaults to False and is enabled at one site."""
-    monkeypatch.chdir(tmp_path)
-    df = _conflict_frame()
-    rp.frequency_by_source(df, verbose=True)                        # narrow-pool default
-    assert glob.glob(str(tmp_path / "ReportingFrequencyConflicts_*.csv")) == []
-    rp.frequency_by_source(df, verbose=True, csv=True)              # the entitled site
-    assert len(glob.glob(str(tmp_path / "ReportingFrequencyConflicts_*.csv"))) == 1
-    # and the entitled site is postBo's universe-wide read, asserted in source.
-    # review L7, corrected 2026-07-31: this counted the bare substring "csv=True" over the whole
-    # of postBo.py, so any unrelated `csv=True` elsewhere in the file would break it (and a
-    # mention in a COMMENT already did once).  Count only real keyword arguments named `csv`,
-    # via the AST.
+def test_every_site_that_writes_the_CONFLICT_CSV_writes_a_DISTINCT_NAME(tmp_path,
+                                                                       monkeypatch):
+    """*** THIS TEST USED TO BE BLIND TO THE DEFECT IT IS NAMED FOR (reviewer, S2-1,
+    2026-09-07). ***
+
+    It asserted "only the UNIVERSE-WIDE site writes the CSV" and proved it by walking
+    `postBo.py`'s AST for keyword arguments `csv=True` and requiring exactly one.  There
+    were always TWO writers.  `getData_fmp:323` calls `rp.log_conflicts` DIRECTLY, bypassing
+    `frequency_by_source` entirely, and `log_conflicts`' own `csv` default is **True** -- so
+    it passes no `csv` keyword at all and an AST scan for `csv=True` in `postBo.py` could
+    never see it.  A guard blind to its own target.
+
+    WHAT IT COST, on the shipped 2026-09-01 run:
+        line  95   [FETCH]  2 row(s) over 5,108 sources -- ECOB.L, IXHL
+        line 247   (postBo) 1 row  over 4,961 sources -- ECOB.L
+    The shipped file holds 1 row, and `IXHL` -- `period=quarterly / cadence=semiannual`, the
+    reclassification risk -- appears exactly ONCE in that 5,222-line log, on the destroyed
+    line.
+
+    THE PREMISE IS NOW DIFFERENT, so the test is too.  Both passes are legitimate and they
+    examine different populations, so the rule is not "one writer" but **every writer gets a
+    distinct name, and exactly one of them owns the canonical one**.  Enforced across the
+    WHOLE repo and on the real default, not on one file and one keyword spelling.
+    """
     import ast
-    src = open(os.path.join(_HERE, "postBo.py"), encoding="utf-8").read()
-    assert "rp.frequency_by_source(dmdic.get('cdx_df'), verbose=True, csv=True)" in src
-    enabled = []
-    for n in ast.walk(ast.parse(src)):
-        if isinstance(n, ast.Call):
-            for kw in n.keywords:
-                if (kw.arg == "csv" and isinstance(kw.value, ast.Constant)
-                        and kw.value.value is True):
-                    enabled.append((ast.unparse(n.func), n.lineno))
-    assert len(enabled) == 1, "a second CSV writer would clobber the artifact: %s" % enabled
-    assert enabled[0][0] == "rp.frequency_by_source", enabled
+
+    #  --- (1) BEHAVIOUR: the two real passes do not collide -------------------------------
+    monkeypatch.chdir(tmp_path)
+    rp.log_conflicts([("ECOB.L", "quarterly", "semiannual"),
+                      ("IXHL", "quarterly", "semiannual")],
+                     verbose=False, n_examined=5108, label="FETCH")     # csv defaults True
+    rp.log_conflicts([("ECOB.L", "quarterly", "semiannual")],
+                     verbose=False, n_examined=4961)                    # the canonical one
+    got = sorted(os.path.basename(f)
+                 for f in glob.glob(str(tmp_path / "ReportingFrequencyConflicts_*.csv")))
+    assert len(got) == 2, (
+        "the two production passes still share one path -- the second destroys the first: "
+        "%s" % got)
+    canonical = [f for f in got if "_FETCH" not in f]
+    assert len(canonical) == 1, got
+    #  IXHL SURVIVES.  This is the whole finding, asserted on the row and not on the count.
+    fetch = pd.read_csv(str(tmp_path / [f for f in got if "_FETCH" in f][0]))
+    assert sorted(fetch["source"]) == ["ECOB.L", "IXHL"], fetch.to_dict("list")
+    assert sorted(pd.read_csv(str(tmp_path / canonical[0]))["source"]) == ["ECOB.L"]
+
+    #  --- (2) STRUCTURE: every writer anywhere in the repo is labelled --------------------
+    #  Scanned over EVERY non-test module, and keyed on the REAL DEFAULTS: a
+    #  `log_conflicts` call writes unless it says `csv=False`; a `frequency_by_source` call
+    #  writes only if it says `csv=True`.  That asymmetry is exactly what the old scan
+    #  missed.
+    writers = []
+    for dirpath, dirnames, filenames in os.walk(_HERE):
+        dirnames[:] = [d for d in dirnames
+                       if d not in ("__pycache__", "_quarantine", ".git", "output",
+                                    "results", "presentations", "logs", "temp",
+                                    "replay_evidence")]
+        for f in filenames:
+            if not f.endswith(".py") or f.startswith("test_"):
+                continue
+            path = os.path.join(dirpath, f)
+            try:
+                tree = ast.parse(open(path, encoding="utf-8", errors="replace").read())
+            except SyntaxError:
+                continue
+            for n in ast.walk(tree):
+                if not isinstance(n, ast.Call):
+                    continue
+                name = (n.func.attr if isinstance(n.func, ast.Attribute)
+                        else getattr(n.func, "id", None))
+                if name not in ("log_conflicts", "frequency_by_source"):
+                    continue
+                kw = {k.arg: k.value for k in n.keywords}
+                csv_kw = kw.get("csv")
+                explicit = (csv_kw.value if isinstance(csv_kw, ast.Constant) else None)
+                default = True if name == "log_conflicts" else False
+                will_write = default if csv_kw is None else explicit
+                if not will_write:
+                    continue
+                lab = kw.get("label")
+                writers.append((os.path.relpath(path, _HERE).replace("\\", "/"), n.lineno,
+                                lab.value if isinstance(lab, ast.Constant) else None))
+
+    #  The definition site itself is not a call, so this counts CALL sites only.
+    assert len(writers) >= 2, (
+        "fewer than two writers found -- the scan is wrong, not the code: %s" % writers)
+    unlabelled = [(f, ln) for f, ln, lab in writers if not lab]
+    assert len(unlabelled) == 1, (
+        "exactly ONE site may own the canonical ReportingFrequencyConflicts_<date>.csv; "
+        "these all claim it and will destroy each other: %s" % unlabelled)
+    labels = [lab for _f, _ln, lab in writers if lab]
+    assert len(labels) == len(set(labels)), (
+        "two labelled writers share a label, so they share a filename: %s" % labels)
 
 
+def test_the_conflict_CSV_label_cannot_become_a_PATH(tmp_path, monkeypatch):
+    """A label reaches the filename from a caller literal today, but the failure mode is the
+    one `carveOut._REPLAY_LABEL_CLEAN` exists for: a separator in a basename is a directory
+    that does not exist, so the write fails inside `_write_conflict_csv`'s `except` and the
+    only symptom is one WARNING line about a diagnostic nobody was watching."""
+    monkeypatch.chdir(tmp_path)
+    rp.log_conflicts([("A.L", "quarterly", "semiannual")], verbose=False, csv=True,
+                     label="a/b\\c:d")
+    got = [os.path.basename(f)
+           for f in glob.glob(str(tmp_path / "ReportingFrequencyConflicts_*.csv"))]
+    assert len(got) == 1, got
+    assert got[0].endswith("_a-b-c-d.csv"), got[0]
+    #  ... and an all-separator label degrades to the CANONICAL name rather than to
+    #  `..._.csv` or a crash.  A fresh directory, because the canonical name is what the
+    #  previous assertion just proved is NOT there.
+    second = tmp_path / "second"
+    second.mkdir()
+    monkeypatch.chdir(second)
+    rp.log_conflicts([], verbose=False, csv=True, n_examined=1, label="///")
+    got2 = sorted(os.path.basename(f)
+                  for f in glob.glob(str(second / "ReportingFrequencyConflicts_*.csv")))
+    assert got2 == ["ReportingFrequencyConflicts_%s.csv"
+                    % pd.Timestamp.today().strftime("%Y-%m-%d")], got2
 def test_the_FETCH_itself_emits_the_conflict_report():
     """The fetch must report even if the ranking stage is run separately or never reached -- and
     it is the only place that sees the RAW, un-snapped dates."""

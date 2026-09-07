@@ -34,20 +34,24 @@ is this project's most-logged test defect:
   * A DELIVERABLE NOBODY DECLARED.  The audit measures the declared set.  A writer that
     produces a file and puts it in no list is unaudited (and also unshipped -- see the
     Sbocker manifest note, where the transfer gap is the louder symptom).
-  * THE REVIEW-REFERENCE PAIR, AND ONLY IT.  The declare-after-write hole was closed on
-    2026-09-03 (CEO ruling): `writeResWrapper` now declares the side-list, band and
-    provenance-sidecar filenames BEFORE attempting each write, so a failed write leaves a
-    declared-but-absent file that `_check_file` reports as `DOES NOT EXIST`.  TWO RESIDUALS
-    REMAIN and neither is closable from here:
-      - `RawMetricsTop100` / `CohortMetricStats` are still appended after the fact, because
-        both the filenames AND the three preconditions that decide whether they are
-        produced at all live inside `reviewReference.emit_live`.  Re-deriving either in
-        `postBo` would be the second-enumeration defect this module exists to avoid, so the
-        fix belongs in `emit_live` (return the intended names before writing them) and is
-        not made here.  Their ABSENCE is therefore still invisible to this audit.
-      - A cohort or band whose FRAME PREPARATION raises (before its filename is known) is
-        not declared either.  Preparation is pure pandas over a <=100-row frame; the write
-        is the I/O, and the write is what is now covered.
+  * ONE RESIDUAL OF THE DECLARE-AFTER-WRITE HOLE, DOWN FROM TWO.  The hole was closed for
+    the side-lists, the band CSVs and the provenance sidecar on 2026-09-03 (CEO ruling):
+    `writeResWrapper` declares each filename BEFORE attempting its write, so a failed write
+    leaves a declared-but-absent file that `_check_file` reports as `DOES NOT EXIST`.
+      - `RawMetricsTop100` / `CohortMetricStats` WERE THE EXCEPTION AND NO LONGER ARE
+        (register Q-95, 2026-09-07).  They used to be appended after `to_csv` returned,
+        because both the filenames AND the three preconditions deciding whether they exist
+        at all live in `reviewReference` -- and re-deriving either in `postBo` would be the
+        second-enumeration defect this module exists to avoid, so the fix went where this
+        block said it belonged: `reviewReference.plan_live` now answers both questions
+        WITHOUT writing, `writeResWrapper` declares its answer, and `emit_live` calls the
+        same function, so a failed write of either is now `DOES NOT EXIST` here and the
+        run exits 2.  `plan_live` does no I/O and no pandas work -- three key lookups and
+        two `str.format`s -- which is what keeps the remaining exposure to the next line.
+      - STILL OPEN: a deliverable whose FRAME PREPARATION raises before its filename is
+        known is not declared.  For the cohorts and bands that is pure pandas over a
+        <=100-row frame; for the review-reference pair it is now only `plan_live` itself.
+        The write is the I/O, and the write is what is covered.
   * A DELIVERABLE NOBODY DECLARED A ROW COUNT FOR.  The row check below is
     declare-and-measure: it can only fire when the producer stated a number.  An older
     `resdic` (or an offline audit of a historical run) carries no counts, and the compact

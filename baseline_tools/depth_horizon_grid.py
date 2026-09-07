@@ -196,7 +196,7 @@ def build_weight_override(mode):
 
 
 def carve_general_universe(pit_universe, merged_cdx, tickers_df, log,
-                           coverage_scope=None):
+                           coverage_scope=None, replay_label='depthgrid'):
     """Filter a survivorship PIT universe to carveOut's GENERAL pool (REIT/Mining/
     Financial cohorts routed out, issuer de-dup, $25M mcap floor) BEFORE ranking.
 
@@ -226,7 +226,16 @@ def carve_general_universe(pit_universe, merged_cdx, tickers_df, log,
     bs = pd.DataFrame({"source": sorted(pit_universe), "score": 0.0})
     part = co.partition_universe(bs, merged_cdx, tickers_df,
                                  mcap_floor=25e6, cohort_head=25,
-                                 coverage_scope=coverage_scope)
+                                 coverage_scope=coverage_scope,
+                                 #  REPLAY EVIDENCE, NOT THE RUN'S (register Q-93).  This
+                                 #  function is the single funnel for every PIT carve in
+                                 #  `baseline_tools` (this grid, `tuner`, `tune_run`), and
+                                 #  it was writing `DedupSurvivorReport_<today>.csv` --
+                                 #  once per anchor, over the production file.  The label
+                                 #  goes into the filename so the seven anchors of one
+                                 #  stage and the three of the next stop overwriting each
+                                 #  other as well.
+                                 replay_label=replay_label)
     general = set(part["general"]["source"])
     d = part["diagnostics"]
     _cov = d.get("sector_coverage")
@@ -356,8 +365,16 @@ def rank_all_anchors(inputs, log, weights="default", carve="off", exchange_filte
         if carve == "on":
             #  coverage_scope=live_sources: `uni` is live UNION dead, and the sector map can
             #  only ever describe the live half (see carve_general_universe).
-            uni = sorted(carve_general_universe(uni, merged["cdx_df"], tickers_df, log,
-                                                coverage_scope=live_sources))
+            #  THE LABEL CARRIES THE ANCHOR *AND* THE CONFIG, because this function is
+            #  re-entered for the gate-attribution counterfactual on anchors it has
+            #  already ranked -- the 2026-09-01 log shows buy2020/21/22 carved twice --
+            #  so an anchor-only label would have the second pass overwrite the first's
+            #  replay evidence and re-create Q-93 inside the replay namespace.
+            uni = sorted(carve_general_universe(
+                uni, merged["cdx_df"], tickers_df, log,
+                coverage_scope=live_sources,
+                replay_label='depthgrid_%s_w-%s_veto%d' % (wid, weights,
+                                                           int(bool(stage1_veto)))))
         #  STAGE-1 VETO ON BY DEFAULT HERE (2026-08-27).  This is the instrument meant to
         #  judge the CEO gates, and until now it never ran them -- so the veto could be
         #  tightened or loosened and every grid number would be identical.  The parameter

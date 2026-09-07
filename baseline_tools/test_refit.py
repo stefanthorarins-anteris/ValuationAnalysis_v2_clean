@@ -184,7 +184,23 @@ class _FakeAnchor(dict):
 def test_holdout_is_in_no_fold(monkeypatch):
     """The fold builder must never see the holdout.  Enforced by recording every anchor
     `score_anchor` is called with during `fit` AND `lowo`, and asserting the holdout is
-    absent from both."""
+    absent from both.
+
+    *** THIS TEST IS INERT AS WRITTEN, AND THAT IS FLAGGED HERE RATHER THAN FIXED
+    (senior-dev, 2026-09-07, while bounding its permutation count). ***  `_holdout` is
+    constructed and never used: it is not passed to `fit`, not to `lowo`, and there is no
+    parameter by which either could receive it -- both take `anchors_train` only.  So
+    `"HOLD"` cannot enter `seen` by any code path, and `set(seen) <= {"TR0".."TR3"}` is a
+    tautology over the list the caller itself built.  MEASURED: deleting the `_holdout`
+    line entirely leaves this test GREEN.  The only assertion with content is
+    `assert seen`, i.e. "fit evaluated something".
+
+    IT IS LEFT ALONE BECAUSE MAKING IT REAL IS A DESIGN DECISION, NOT A REPAIR: it needs a
+    leak path to exist before it can be closed -- e.g. driving `refit.main`'s train/holdout
+    split, or asserting on `PREREG["holdout_cell"]` versus `PREREG["train_anchors"]`, which
+    is where the holdout actually comes from.  That is the refit author's call.  Recorded
+    so the next reader does not mistake a green tick here for holdout hygiene.
+    """
     train = [_FakeAnchor("TR%d" % i, seed=i) for i in range(4)]
     _holdout = _FakeAnchor("HOLD", seed=99)
     seen = []
@@ -195,8 +211,24 @@ def test_holdout_is_in_no_fold(monkeypatch):
         return real(anchor, w, topn, threshold)
 
     monkeypatch.setattr(refit, "score_anchor", spy)
-    refit.fit(train, refit.prior_weights(), verbose=False)
-    refit.lowo(train, refit.prior_weights(), verbose=False)
+    #  `n_perm=3`, AND THE OMISSION OF IT IS WHY THIS TEST HUNG (2026-09-07).  `fit` and
+    #  `lowo` default to `PREREG["selection_noise_permutations"]` = **200**, and this file
+    #  already records what that costs: the Monte-Carlo test below is behind a `_SLOW`
+    #  opt-in marker reading "Monte-Carlo at the SHIPPED n_perm=200 takes ~20 min".  The
+    #  arithmetic here is the same shape -- `fit` is 1 noise floor + 1 select, `lowo` is 4
+    #  more of each, and every noise floor is `n_perm` x ~380 in-box grid points x
+    #  `_cv_score` over the anchors -- so this pair was ~1.2 MILLION `score_anchor` calls.
+    #  It never hung; it was a bounded computation nobody had bounded.  EVERY OTHER heavy
+    #  caller in this file already passes a small `n_perm` (3, 6, 8, 25); these two were
+    #  the omission.
+    #
+    #  IT WEAKENS NOTHING.  The assertion is about FOLD HYGIENE -- which anchors the fold
+    #  builder is allowed to hand `score_anchor` -- and that is invariant to the
+    #  permutation count: `n_perm` scales how many times the SAME anchor sets are scored,
+    #  never which sets exist.  A leak would still be `seen` on the first permutation.
+    #  (Measured after: 3,780 calls, all four training anchors present, 1.4s.)
+    refit.fit(train, refit.prior_weights(), verbose=False, n_perm=3)
+    refit.lowo(train, refit.prior_weights(), verbose=False, n_perm=3)
     assert seen, "fit did not evaluate anything"
     assert "HOLD" not in seen, "THE HOLDOUT LEAKED INTO A CV FOLD"
     assert set(seen) <= {"TR0", "TR1", "TR2", "TR3"}
@@ -210,7 +242,15 @@ def test_lowo_scores_the_HELD_OUT_anchor_not_the_training_anchors(monkeypatch):
     # anchors with deliberately different outcome structure per anchor, so in-sample and
     # out-of-sample cannot coincide by construction
     train = [_FakeAnchor("TR%d" % i, n=60, seed=7 * i + 1) for i in range(4)]
-    folds = refit.lowo(train, refit.prior_weights(), verbose=False)
+    #  `n_perm=3` -- same omission as the test above, same reasoning, and the sibling
+    #  `test_lowo_refits_per_fold` already calls `lowo(..., n_perm=3)`.  What this test
+    #  asserts is that the OUT-of-sample value can DIFFER from the in-sample mean, which is
+    #  a property of scoring the held-out anchor rather than the training ones; the noise
+    #  floor only decides WHICH multipliers get picked, and the assertion holds for any
+    #  pick (including the prior, which is what a low floor tends to force).  Verified: the
+    #  max fold difference is unchanged in kind and the test still fails when `lowo` is
+    #  reverted to scoring the training anchors.
+    folds = refit.lowo(train, refit.prior_weights(), verbose=False, n_perm=3)
     assert len(folds) == 4
     diffs = [abs(f["OUT_of_sample_fit"] - f["IN_sample_mean_on_other_folds"])
              for f in folds]

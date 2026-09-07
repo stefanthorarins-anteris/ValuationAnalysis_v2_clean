@@ -904,13 +904,21 @@ def _flag_table(sources):
     return pd.DataFrame(cols)
 
 
-def _drive_writeResWrapper(tmp_path, monkeypatch, fail_on=None):
+def _drive_writeResWrapper(tmp_path, monkeypatch, fail_on=None, reviewref=False):
     """Run the REAL `postBo.writeResWrapper` in `tmp_path` with every API-touching stage
     stubbed, and return the resdic it declared into.
 
     `fail_on` -- a substring of a filename whose `to_csv` must raise, i.e. the write-failure
     the audit is supposed to notice.  Patched at `pandas.DataFrame.to_csv` rather than at
     the pipeline, because the point is to fail the WRITE and leave everything else real.
+
+    `reviewref` -- add the THREE resdic keys that open `reviewReference`'s gate, so the
+    review-reference pair is actually produced (register Q-95).  DEFAULT False: the
+    pre-existing tests in this section are about the side-lists and bands and must keep
+    driving a pre-carve-shaped resdic exactly as they did.  With it True the two heavy
+    computations inside `emit_live` (`full_membership_pools` and `build`) are stubbed and
+    NOTHING ELSE IS -- `plan_live`, the declaration in `writeResWrapper` and the real
+    `to_csv` calls all run, which is the whole subject of the test.
 
     NO NETWORK: `writeBoAggToCSV`, `createPresentation`, `buildForensicFlagTable`,
     `writeForensicFlagsCSV` and `volavg_report_frame` are all replaced; nothing else in this
@@ -962,6 +970,24 @@ def _drive_writeResWrapper(tmp_path, monkeypatch, fail_on=None):
     monkeypatch.setattr(co, 'volavg_report_frame', lambda names: pd.DataFrame(
         {'source': list(names), 'volAvg_report': [''] * len(names),
          'volAvg_asof': ['not-captured'] * len(names)}))
+
+    if reviewref:
+        import reviewReference as rr
+        #  THE THREE PRECONDITIONS, ALL PRESENT -> the pair is produced (register Q-95).
+        resdic['postScoreMetric_raw'] = pd.DataFrame(
+            {'source': list('ABCDE'), 'RoA': [0.1, 0.2, 0.3, 0.4, 0.5]})
+        resdic['carve_full_membership'] = {'general': list('ABCDE'), 'REIT': ['A']}
+        resdic['carveout_labels'] = {s: 'general' for s in 'ABCDE'}
+        #  The two HEAVY computations only.  They run `stage2_metrics` over a real panel and
+        #  are not what Q-95 is about; the write and the declaration are, and both stay real.
+        #  The frames are wide enough to clear the 4 KB floor `deliverables._KIND_FLOORS`
+        #  puts on both kinds, or the audit would fail them for a reason the test did not
+        #  intend -- which is the "passes/fails for the wrong reason" trap.
+        _pad = pd.DataFrame({'source': ['S%04d' % i for i in range(200)],
+                             'note': ['x' * 40] * 200})
+        monkeypatch.setattr(rr, 'full_membership_pools',
+                            lambda *a, **k: {'general': _pad})
+        monkeypatch.setattr(rr, 'build', lambda *a, **k: (_pad.copy(), _pad.copy()))
 
     if fail_on is not None:
         _real_to_csv = pd.DataFrame.to_csv
@@ -1101,6 +1127,206 @@ def test_the_declared_but_absent_file_does_NOT_break_the_transfer_manifest(tmp_p
     assert res['status'] == 'success', res
     assert res['copied'] == 1 and res['errors'] == 0, res
     assert os.path.exists(str(dest / wrote.name))
+
+
+# =========================================================================== #
+#  10b.  THE LAST TWO DELIVERABLES STILL DECLARED AFTER THE WRITE (Q-95)       #
+# =========================================================================== #
+#  `RawMetricsTop100` / `CohortMetricStats` were the residual the 2026-09-03 fix left
+#  behind, and `deliverables`' own "WHAT THE AUDIT CANNOT DETECT" block said so in as many
+#  words: they were appended after `to_csv` returned, so a failed write REMOVED THEM FROM
+#  THE DECLARATION -- and the audit's expected set IS the declaration.  Their absence was
+#  therefore invisible to the gate.
+#
+#  THE FIX IS NOT "SPELL THE NAMES IN postBo", AND THAT MATTERS FOR WHAT IS TESTED HERE.
+#  Both the filenames AND the three preconditions that decide whether either file exists at
+#  all live in `reviewReference`; a caller that guessed would (a) be the second-enumeration
+#  defect this repo has logged twice and (b) declare two files a legitimate PRE-CARVE run
+#  was never going to write, turning a correct run into an exit-2.  So there are two tests
+#  below and they pull in opposite directions on purpose: one requires the failed write to
+#  be caught, the other requires the pre-carve run to stay clean.
+_Q95_NAMES = ('RawMetricsTop100-%s_fmp.csv', 'CohortMetricStats-%s_fmp.csv')
+
+
+def _q95_expected():
+    return [n % _today() for n in _Q95_NAMES]
+
+
+def test_a_REVIEW_REFERENCE_artifact_that_FAILED_TO_WRITE_IS_STILL_DECLARED(
+        tmp_path, monkeypatch):
+    """*** THE DECISIVE ONE.  `RawMetricsTop100` raises on write; the audit must exit 2. ***
+
+    Before the fix `emit_live` returned its filenames only after both `to_csv` calls
+    returned, so this exact failure left the declaration holding NEITHER name and the run
+    exited 0 with a deliverable silently absent.  The assertion is on the DECLARATION and
+    on the AUDIT VERDICT, not on any code path.
+
+    The second half is the per-file guard, the same one the side-lists were given on
+    2026-09-03: `CohortMetricStats` comes AFTER the failed file and must still be written
+    and still be declared.  One `to_csv` raising must not abandon the other artifact.
+    """
+    resdic = _drive_writeResWrapper(tmp_path, monkeypatch, reviewref=True,
+                                    fail_on='RawMetricsTop100')
+    declared = [os.path.basename(n) for n in resdic['declared_deliverables']]
+    raw, cohort = _q95_expected()
+
+    assert raw in declared, (
+        'the failed review-reference artifact removed itself from the declaration: %s'
+        % declared)
+    assert not os.path.exists(str(tmp_path / raw)), 'the fixture did not fail the write'
+    assert cohort in declared and os.path.exists(str(tmp_path / cohort)), (
+        'the artifact AFTER the failed one was abandoned -- the per-file guard is missing')
+
+    deck = _deck(tmp_path / ('presentation_%s.html' % _today()), 5)
+    res = dlv.audit_deliverables(
+        [n for n in resdic['declared_deliverables']
+         if os.path.basename(n) in (raw, cohort)],
+        _today(), repo_root=str(tmp_path), deck_report=_ok_deck_report(deck, 5))
+    assert res['exit_code'] == 2, res
+    failed = {i['name']: ' '.join(i['why']) for i in res['failed']}
+    assert raw in failed and 'DOES NOT EXIST' in failed[raw], failed
+    assert cohort not in failed, failed
+
+
+def test_a_HEALTHY_review_reference_pair_is_DECLARED_AND_PASSES(tmp_path, monkeypatch):
+    """The other side of the same coin: with no injected failure both files are declared,
+    both exist, and the audit exits 0.
+
+    Without this, the test above is satisfied by a declaration that is always wrong -- a
+    `plan_live` that named files nobody writes would pass it and fail here.
+
+    IT PASSES ON THE UNFIXED FILE TOO, and that is expected: a healthy run declared both
+    names before the fix as well (after writing them).  It is a guard on the fix, not
+    evidence for it.  The mutation evidence is the declaration test above.
+    """
+    resdic = _drive_writeResWrapper(tmp_path, monkeypatch, reviewref=True)
+    declared = [os.path.basename(n) for n in resdic['declared_deliverables']]
+    raw, cohort = _q95_expected()
+    assert raw in declared and cohort in declared, declared
+    assert os.path.exists(str(tmp_path / raw)) and os.path.exists(str(tmp_path / cohort))
+
+    deck = _deck(tmp_path / ('presentation_%s.html' % _today()), 5)
+    res = dlv.audit_deliverables(
+        [n for n in resdic['declared_deliverables']
+         if os.path.basename(n) in (raw, cohort)],
+        _today(), repo_root=str(tmp_path), deck_report=_ok_deck_report(deck, 5))
+    assert res['exit_code'] == 0, [(' '.join(i['why'])) for i in res['failed']]
+
+
+def test_a_PRE_CARVE_run_declares_NEITHER_of_them_and_stays_CLEAN(tmp_path, monkeypatch):
+    """THE FAILURE MODE OF THE FIX ITSELF, which is why this test exists at all.
+
+    A pre-carve run produces neither file BY DESIGN -- `reviewReference` has no cohort
+    labels to build cohort statistics from.  The cheap fix (spell the two names in
+    `postBo`) would declare them anyway, `_check_file` would report both `DOES NOT EXIST`,
+    and every legitimate pre-carve run would exit 2.  That is worse than the hole, because
+    a gate that fires on healthy runs is one the operator learns to ignore within two runs
+    -- the alarm-fatigue argument `_KIND_FLOORS` records being burned by once already.
+
+    STATED PLAINLY: THIS TEST PASSES ON THE UNFIXED FILE TOO, and it is not offered as
+    proof of the fix.  It is a REGRESSION GUARD on the wrong fix.  The mutation evidence is
+    in the two tests above.
+    """
+    resdic = _drive_writeResWrapper(tmp_path, monkeypatch)         # reviewref=False
+    declared = [os.path.basename(n) for n in resdic['declared_deliverables']]
+    for name in _q95_expected():
+        assert name not in declared, (
+            '%s was declared on a run that cannot produce it' % name)
+
+
+def test_plan_live_and_emit_live_CANNOT_DISAGREE_about_the_names(tmp_path, monkeypatch):
+    """ONE ENUMERATION, asserted by running both halves rather than by reading the source.
+
+    `plan_live` must (a) write nothing and (b) name exactly what `emit_live` then writes.
+    A second copy of the format string in either function would show up here as a mismatch
+    the first time a date, a datasource or a suffix changed.
+
+    PRE-FIX THIS FAILS WITH `AttributeError: no attribute plan_live`, WHICH PROVES NOVELTY
+    AND NOT BEHAVIOUR -- said here rather than left for a reviewer to notice.  Same for the
+    precondition table below.  The behavioural proof is the declaration test above.
+    """
+    import reviewReference as rr
+    monkeypatch.chdir(tmp_path)
+    pad = pd.DataFrame({'source': ['S%04d' % i for i in range(50)],
+                        'note': ['x' * 20] * 50})
+    monkeypatch.setattr(rr, 'full_membership_pools', lambda *a, **k: {'general': pad})
+    monkeypatch.setattr(rr, 'build', lambda *a, **k: (pad.copy(), pad.copy()))
+    resdic = {
+        'carveout_labels': {'A': 'general'},
+        'postScoreMetric_raw': pd.DataFrame({'source': ['A'], 'RoA': [0.1]}),
+        'carve_full_membership': {'general': ['A']},
+        'cdx_df': pd.DataFrame({'source': ['A']}),
+        'postRank': pd.DataFrame({'source': ['A'], 'AggScore': [0.9]}),
+    }
+    plan = rr.plan_live(resdic, '2026-09-07', 'fmp', 'stock_TEST1')
+    assert plan['skip_reason'] is None, plan
+    assert [os.path.basename(p) for p in plan['files']] == [
+        'RawMetricsTop100-2026-09-07_fmp.csv', 'CohortMetricStats-2026-09-07_fmp.csv']
+    #  THE PLAN IS A PLAN: nothing on disk yet.
+    for p in plan['files']:
+        assert not os.path.exists(p), 'plan_live wrote %s' % p
+
+    written = rr.emit_live(resdic, '2026-09-07', 'fmp', 'stock_TEST1')
+    assert written == plan['files'], (written, plan['files'])
+    for p in written:
+        assert os.path.exists(p), p
+
+
+@pytest.mark.parametrize('missing,fragment', [
+    ('carveout_labels', 'pre-carve'),
+    ('postScoreMetric_raw', 'postScoreMetric_raw'),
+    ('carve_full_membership', 'carve_full_membership'),
+])
+def test_each_precondition_CLOSES_the_gate_and_SAYS_WHICH_ONE(missing, fragment):
+    """All three gates, each reported by name.
+
+    A plan that returned `[]` without saying why would make "this run legitimately produces
+    neither file" and "the plan blew up" the same observation from outside -- the same
+    distinction `_cr_vendor_fallback` and the `PE_BASIS_*` tokens exist to keep.
+    """
+    import reviewReference as rr
+    full = {
+        'carveout_labels': {'A': 'general'},
+        'postScoreMetric_raw': pd.DataFrame({'source': ['A'], 'RoA': [0.1]}),
+        'carve_full_membership': {'general': ['A']},
+    }
+    resdic = {k: (None if k == missing else v) for k, v in full.items()}
+    plan = rr.plan_live(resdic, '2026-09-07', 'fmp', 'stock_TEST1')
+    assert plan['files'] == []
+    assert fragment in plan['skip_reason'], plan['skip_reason']
+
+
+def test_postBo_does_NOT_re_enumerate_the_review_reference_NAMES_or_THE_GATE():
+    """The anti-second-enumeration guard, and it is a source assertion on purpose.
+
+    `conftest._EVIDENCE_GLOBS` vs `Sbocker.allowlist_patterns` is this repo's standing
+    example of one question asked twice and drifting; `deliverables`' header names it as
+    the reason this fix belonged in `reviewReference`.  Nothing observable at run time
+    distinguishes "asked once" from "asked twice and currently agreeing", so the only place
+    to assert it is here.
+
+    IT READS THE AST, NOT THE TEXT, and that is not fussiness: `writeResWrapper` carries a
+    COMMENT naming both artifacts (it has to -- it is explaining what it declares), and a
+    substring test over `inspect.getsource` cannot tell that comment from a format string
+    that would rebuild the filename.  Only STRING CONSTANTS reachable at run time count.
+    """
+    import ast
+    import inspect
+    import postBo as pb
+    assert 'rr.plan_live(' in inspect.getsource(pb.writeResWrapper), (
+        'the declaration does not come from the plan')
+
+    tree = ast.parse(io.open(os.path.join(REPO, 'postBo.py'),
+                             encoding='utf-8').read())
+    fn = next(n for n in ast.walk(tree)
+              if isinstance(n, ast.FunctionDef) and n.name == 'writeResWrapper')
+    literals = [n.value for n in ast.walk(fn)
+                if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    for leaked in ('RawMetricsTop100', 'CohortMetricStats', 'carve_full_membership'):
+        hits = [s for s in literals if leaked in s]
+        assert not hits, (
+            '%r is re-derived in writeResWrapper (%r) -- the names and the preconditions '
+            'belong to reviewReference' % (leaked, hits))
 
 
 def _today():

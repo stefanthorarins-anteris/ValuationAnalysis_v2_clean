@@ -211,16 +211,43 @@ def _write_csv(tmp_path, panel_df, symbs=None, monkeypatch=None, recorder=None,
     return pd.read_csv(out, dtype=str, keep_default_na=False).set_index('source')
 
 
-def _write_xlsx(tmp_path, monkeypatch, recorder=None, overrides=None, symbs=('TNK',)):
-    """Drive the REAL `createPresentation` offline and return the first sheet as a grid."""
+def _write_xlsx(tmp_path, monkeypatch, recorder=None, overrides=None, symbs=('TNK',),
+                cdx_df=None, module=None):
+    """Drive the REAL `createPresentation` offline and return the first sheet as a grid.
+
+    `cdx_df` -- the run's own panel, i.e. what `writeResWrapper` now hands this stage.
+    DEFAULT None on purpose: the pre-existing tests here are about the vendor history table
+    and must keep driving the stage exactly as they did.
+
+    `module` -- which `postBo` to drive.  DEFAULT the working tree's.  The mutation proof
+    passes the PRE-FIX copy loaded off a shadow `sys.path`, which is how every assertion
+    below is shown to fail on the unfixed file without `git stash` or `git checkout` going
+    anywhere near this shared working tree.
+
+    AND `cdx_df` IS PASSED ONLY IF THE TARGET ACCEPTS IT, which is what makes that proof
+    BEHAVIOURAL rather than a novelty check.  Handing the pre-fix `createPresentation` a
+    keyword it does not have raises `TypeError` before the stage runs, so every assertion
+    would fail on the missing API and none on the published cell -- the "fails for the
+    wrong reason" shape this repo has logged 34 times.  Omitting the keyword drives the
+    UNFIXED stage exactly as it shipped, and it then fails on the vendor number being in
+    the sheet.
+    """
     import openpyxl
+    mod = module or pb
+    #  ONE seam patch covers both modules: `pb.gdg` and the shadow module's `gdg` are the
+    #  SAME `getData_gen` object (only `postBo` is shadowed), so patching the module
+    #  attribute reaches the pre-fix copy too.
     _install_offline_vendor(monkeypatch, recorder, overrides)
     fb_df = pd.DataFrame({'source': list(symbs),
                           'AggScore': list(np.linspace(0.9, 0.5, len(symbs)))})
     empty = pd.DataFrame(columns=['source'])
     fname = str(tmp_path / 'PresentationTop20-2026-08-31_fmp_stock_CUR6K.xlsx')
-    rep = pb.createPresentation(fb_df, empty, empty, 'http://base/', 'KEY', len(symbs),
-                                fname, 10, flag_df=None, bands=None)
+    kw = {}
+    if cdx_df is not None and 'cdx_df' in inspect.signature(
+            mod.createPresentation).parameters:
+        kw['cdx_df'] = cdx_df
+    rep = mod.createPresentation(fb_df, empty, empty, 'http://base/', 'KEY', len(symbs),
+                                 fname, 10, flag_df=None, bands=None, **kw)
     assert rep['written'] == len(symbs), rep
     wb = openpyxl.load_workbook(fname)
     ws = wb[symbs[0]]
@@ -516,8 +543,315 @@ def test_a_column_of_NULLS_cannot_kill_the_page(tmp_path, monkeypatch):
                     'grahamNumber': None, 'freeCashFlowPerShare': None}] * 4
     grid = _write_xlsx(tmp_path, monkeypatch, overrides={'key-metrics': km_all_null})
     header = _table_header(grid)
-    for col in (pb.XL_EARNYIELD_COL, pb.XL_PTB_COL, pb.XL_CURRATIO_COL, pb.XL_DIVYIELD_COL):
+    #  `XL_CURRATIO_COL` IS NOT IN THIS LIST ANY MORE and that is register Q-96, not an
+    #  omission: the current ratio left this table on 2026-09-07 for a side cell computed
+    #  from the run's own panel, so a null in the vendor's `key-metrics` can no longer
+    #  reach it at all.  `_cr_absent`/`'N/A'` is asserted on the cell in the Q-96 block.
+    for col in (pb.XL_EARNYIELD_COL, pb.XL_PTB_COL, pb.XL_DIVYIELD_COL):
         assert grid[1][header.index(col)] == 'N/A', col
+
+
+# =========================================================================== #
+#  Q-96.  ONE CURRENT RATIO, AND IT IS THE CSV's                               #
+# =========================================================================== #
+#  THE DEFECT, MEASURED ON THE SHIPPED 2026-08-31 PAIR (TNK, the #1 name):
+#
+#      currentRatio        AggScoreTop100 ..... 9.9860   (our panel quotient)
+#                          PresentationTop20 .. 7.9788   (FMP fiscal-year, row 2025-12-31)
+#
+#  The last vendor survivor of the 2026-09-03 ruling: one fact, two numbers, 25% apart, in
+#  the two artifacts the CEO reads side by side -- the same shape as the P/E (2.4980 vs
+#  5.26) one column over, which was deleted.
+#
+#  MEASURED OVER THAT RUN'S OWN SAVED PANEL (`cdx_dftop100`), all twenty pages: EVERY page
+#  published a number the CSV disagreed with, and the replacement matches the shipped CSV
+#  cell on 20 of 20.  `MGY` is the one that matters -- 1.5361 on the workbook against
+#  0.9591 in the CSV, i.e. either side of the 1.0 line the deck flags as a solvency red
+#  flag, so the two artifacts gave opposite verdicts on one name.  That page cannot be
+#  reproduced in a unit test (it needs a 276 MB run pickle that lives on Drive, not in the
+#  repo), so it is recorded here and the tests below drive the same code path on a fixture
+#  built from the same numbers.
+#
+#  THE NUMBERS BELOW ARE THE REAL ONES.  `_CR_PANEL_TNK` is what the shipped CSV published
+#  and `_CR_VENDOR_ANNUAL_TNK` is what the shipped workbook published, so a test that
+#  passed on the unfixed code would have to reproduce the shipped contradiction.
+_CR_PANEL_TNK = 9.9860
+_CR_VENDOR_ANNUAL_TNK = 7.9788          # `km.currentRatio`, the cell that used to ship
+
+#  THE LABEL AS A LITERAL, NOT AS `pb.XL_CURRATIO_CELL`, and that is the difference between
+#  a test of the fix and a test of a rename (the lesson the dividend test one section up
+#  records).  Matching the constant makes every assertion below fail on the unfixed file
+#  with `AttributeError: no attribute XL_CURRATIO_CELL`, which proves NOVELTY and says
+#  nothing about the cell.  A literal locates the cell by what the reader SEES, so on the
+#  unfixed file these fail on the published value.  The constant is checked against this
+#  string once, in the structural test at the end.
+XL_CR_LABEL = ('Current ratio (run panel: totalCurrentAssets/'
+               'totalCurrentLiabilities, newest row)')
+
+
+def _cr_panel_frame(ratio=_CR_PANEL_TNK, source='TNK', **kw):
+    """A panel whose newest row divides to exactly <ratio>.
+
+    `_current_ratio_panel_table` takes the NEWEST row BY DATE per source and divides
+    `totalCurrentAssets / totalCurrentLiabilities`, so the fixture sets that quotient
+    directly rather than leaning on `_panel_rows`' defaults -- the whole point of the test
+    is that the sheet publishes THAT number and not the vendor's.
+    """
+    df = pd.DataFrame(_panel_rows(source, _TNK_PRICE, _TNK_EPSTTM, _TNK_EARNYIELD, **kw))
+    df['totalCurrentLiabilities'] = 1.0e8
+    df['totalCurrentAssets'] = ratio * 1.0e8
+    return df
+
+
+def _cr_cell(grid):
+    """(index, value) of the sheet's current-ratio cell, found by its rendered label."""
+    hits = [k for k, c in enumerate(grid[0]) if str(c) == XL_CR_LABEL]
+    assert hits, ('no cell labelled %r on the page -- row 1 is %r'
+                  % (XL_CR_LABEL, [c for c in grid[0] if c is not None]))
+    return hits[0], grid[1][hits[0]]
+
+
+def _body(grid):
+    return [str(c) for row in grid for c in row if c is not None]
+
+
+def test_the_XLSX_current_ratio_IS_the_CSVs_current_ratio(tmp_path, monkeypatch):
+    """*** THE DECISIVE ONE: both real writers run, and the two published cells compared.
+
+    Nothing here asserts on a constant or a code path.  `writeBoAggToCSV` and
+    `createPresentation` are both driven over ONE panel with ONE vendor response, and the
+    characters they publish are required to agree.  On the unfixed file the CSV says
+    `9.9860` and the workbook says `7.9788` -- the shipped defect, reproduced -- so it
+    fails there on the comparison.
+    """
+    panel_df = _cr_panel_frame()
+    km = [dict(r, currentRatio=_CR_VENDOR_ANNUAL_TNK) for r in _VENDOR['key-metrics']]
+
+    csv = _write_csv(tmp_path, panel_df, symbs=['TNK'], monkeypatch=monkeypatch,
+                     overrides={'key-metrics': km})
+    grid = _write_xlsx(tmp_path, monkeypatch, overrides={'key-metrics': km},
+                       cdx_df=panel_df)
+
+    csv_cell = csv.loc['TNK', 'currentRatio']
+    assert csv_cell == '%.4f' % _CR_PANEL_TNK, csv_cell
+
+    #  THE VENDOR'S READING IS NOWHERE ON THE PAGE -- under any header, in any column.
+    assert '%.4f' % _CR_VENDOR_ANNUAL_TNK not in _body(grid), \
+        'FMP fiscal-year currentRatio is still on the page the CEO reviews'
+
+    #  ... AND THE HISTORY TABLE CARRIES NO CURRENT-RATIO COLUMN AT ALL, located by what
+    #  it is rather than by a constant, so this finds the column in BOTH versions of the
+    #  file instead of merely proving a rename.
+    header = _table_header(grid)
+    assert not [c for c in header if 'urrent ratio' in str(c)], header
+
+    #  ... AND THE ONE READING THAT REMAINS IS OURS, CHARACTER FOR CHARACTER THE CSV's.
+    _i, cell = _cr_cell(grid)
+    assert cell == csv_cell, (cell, csv_cell)
+
+    #  ... and the label names the basis, so the cell cannot be read as the vendor's
+    #  fiscal-year figure that used to sit one column over.
+    for token in ('run panel', 'totalCurrentAssets', 'totalCurrentLiabilities'):
+        assert token in XL_CR_LABEL, token
+
+
+def test_the_IMPOSSIBLE_VENDOR_ZERO_can_no_longer_reach_the_page(tmp_path, monkeypatch):
+    """*** THE RANK-7 FALSE RED FLAG, closed on the SECOND artifact. ***
+
+    `092730.KQ` shipped `0.0000` at RANK 7 of the 2026-08-22 run against a balance sheet
+    reading 5.75, and `generate_presentation` flags `currentRatio < 1.0` as a solvency red
+    flag.  The CSV was fixed on 2026-08-24 by computing from the panel; this workbook went
+    on consuming `km.currentRatio`, so the identical vendor zero still printed here.
+
+    On the unfixed file this fails on the `'0.0000'` assertion.
+    """
+    panel_df = _cr_panel_frame(ratio=5.75)
+    km = [dict(r, currentRatio=0.0) for r in _VENDOR['key-metrics']]
+    grid = _write_xlsx(tmp_path, monkeypatch, overrides={'key-metrics': km},
+                       cdx_df=panel_df)
+    _i, cell = _cr_cell(grid)
+    assert cell == '5.7500', cell
+    assert '0.0000' not in _body(grid), 'the impossible vendor zero is still on the sheet'
+
+
+def test_an_UNANSWERABLE_panel_reads_ABSENCE_and_NEVER_the_VENDORS_ANNUAL_FIGURE(
+        tmp_path, monkeypatch, capsys):
+    """NO FALLBACK ON THIS SHEET, and it differs from the CSV deliberately.
+
+    The CSV falls back to FMP's QUARTERLY `v3/ratios` reading; the only vendor figure in
+    scope on this page is the ANNUAL one, which is a third basis.  So the cell reads the
+    sheet's own absence marker -- and the stage says so, because an `'N/A'` cannot
+    distinguish "this company has no usable balance sheet" from "the computation did not
+    run at all".
+
+    Two shapes, and the second is what an empty-column bug looks like:
+      (a) cdx_df present, the two balance-sheet columns absent -> the table is {}
+      (b) cdx_df never passed                                  -> the table is {} as well
+    """
+    km = [dict(r, currentRatio=_CR_VENDOR_ANNUAL_TNK) for r in _VENDOR['key-metrics']]
+
+    no_bs = _cr_panel_frame().drop(columns=['totalCurrentAssets'])
+    grid = _write_xlsx(tmp_path, monkeypatch, overrides={'key-metrics': km}, cdx_df=no_bs)
+    assert _cr_cell(grid)[1] == 'N/A', _cr_cell(grid)
+    assert '%.4f' % _CR_VENDOR_ANNUAL_TNK not in _body(grid)
+    out = capsys.readouterr().out
+    assert 'THE PANEL TABLE IS EMPTY' in out, out[-2000:]
+
+    grid2 = _write_xlsx(tmp_path, monkeypatch, overrides={'key-metrics': km})
+    assert _cr_cell(grid2)[1] == 'N/A', _cr_cell(grid2)
+    assert 'THE PANEL TABLE IS EMPTY' in capsys.readouterr().out
+
+
+def test_the_stage_NAMES_the_pages_whose_panel_could_not_answer(tmp_path, monkeypatch,
+                                                               capsys):
+    """The per-name half of the report: one page answerable, one not.
+
+    A count with no names is not a report -- `_cr_vendor_fallback` in the CSV carries the
+    same lesson.  `CLEAN2` is in the panel with a usable balance sheet; `TNK` is in the
+    panel with `totalCurrentLiabilities = 0`, which is unusable (division), so exactly one
+    page must be named and the EMPTY-TABLE line must NOT fire -- it is a different finding.
+    """
+    a = _cr_panel_frame(ratio=3.5, source='CLEAN2')
+    b = _cr_panel_frame(source='TNK')
+    b['totalCurrentLiabilities'] = 0.0
+    panel_df = pd.concat([a, b], ignore_index=True)
+    km = [dict(r, currentRatio=_CR_VENDOR_ANNUAL_TNK) for r in _VENDOR['key-metrics']]
+
+    _write_xlsx(tmp_path, monkeypatch, overrides={'key-metrics': km},
+                symbs=('CLEAN2', 'TNK'), cdx_df=panel_df)
+    out = capsys.readouterr().out
+    assert 'Current ratio: 1 of 2 page(s) publish N/A' in out, out[-2500:]
+    assert 'TNK' in out.split('publish N/A')[1][:400]
+    assert 'THE PANEL TABLE IS EMPTY' not in out
+
+
+def test_the_XLSX_and_the_CSV_call_the_SAME_FUNCTION_OVER_THE_SAME_FRAME():
+    """The structural half, narrow on purpose.
+
+    The behavioural proof is the driven comparison above.  This pins the MECHANISM that
+    comparison rests on -- that the workbook's number is `_current_ratio_panel_table`'s and
+    not a second implementation that happens to agree on this fixture, which is exactly how
+    a re-derivation drifts a month later.
+    """
+    src = inspect.getsource(pb.createPresentation)
+    assert '_current_ratio_panel_table(cdx_df)' in src, \
+        'the workbook computes its current ratio some other way'
+    assert 'km.currentRatio' not in src, 'the vendor field is still read here'
+    assert pb.XL_CURRATIO_CELL == XL_CR_LABEL
+    assert not hasattr(pb, 'XL_CURRATIO_COL'), \
+        'the vendor column constant is still exported and can be re-used'
+    #  ... and `writeResWrapper` hands this stage the frame the CSV gets, not another one.
+    wrap = inspect.getsource(pb.writeResWrapper)
+    assert wrap.count("cdx_df=resdic.get('cdx_dftop100')") == 2, \
+        'the CSV and the XLSX must be handed the same frame'
+
+
+# =========================================================================== #
+#  S2-4.  THE THIRD CURRENT RATIO, AND WHY A LABEL HAD TO NAME ITS WINDOW      #
+# =========================================================================== #
+#  Q-96 made the workbook agree with the CSV.  It did NOT make the run agree with itself:
+#  `RawMetricsTop100` publishes a THIRD reading of the same panel column, and on the
+#  shipped 2026-09-01 run that reading straddles the deck's solvency line.
+#
+#      MGY, 2026-09-01        RawMetricsTop100  1.8197   mean of the newest 16 rows
+#                             AggScoreTop100    0.9591   newest row, tCA/tCL
+#                             deck              0.96     the CSV's number, RED (< 1.0)
+#                             PresentationTop20 1.5361   FMP FY2025 annual (Q-96 fixed it)
+#
+#  Reproduced from that run's own saved panel: `sm.postbm_metric('currentRatio',
+#  'currentRatio', panel, 16, rpy=4)` = 1.819686577417519, and the newest twenty vendor
+#  rows begin 0.9591, 1.1003, 1.5361 -- so the vendor field AGREES with our quotient on the
+#  newest row and every divergence in sight is a DIFFERENT WINDOW OF ONE COLUMN.  A
+#  four-year mean of a deteriorating liquidity series reads healthy while the current
+#  quarter is a red flag.  `METRIC_BASIS` said `'stock/stock ratio (unitless)'`, which names
+#  the dimension and cannot disambiguate that, so "acceptable because labelled" failed on
+#  its own terms.
+
+
+def test_the_METRIC_BASIS_names_the_WINDOW_for_the_window_averaged_ratios():
+    """The label a reader actually gets, asserted on the legend row the artifact carries.
+
+    Built through `reviewReference._stamp_basis`, i.e. the real legend writer, not by
+    reading the dict -- the artifact is what the reader sees and the dict is only how it
+    gets there.
+    """
+    import reviewReference as rr
+    df = pd.DataFrame({'source': ['MGY'], 'currentRatio': [1.8197],
+                       'bVpRatio': [0.4056], 'tbVpRatio': [0.4056]})
+    legend = rr._stamp_basis(df)
+    row = legend[legend['source'] == '__METRIC_BASIS__'].iloc[0]
+    for col in ('currentRatio', 'bVpRatio', 'tbVpRatio'):
+        text = str(row[col])
+        assert text != 'stock/stock ratio (unitless)', (
+            '%s still names only its DIMENSION -- the window is what a reader collides '
+            'with' % col)
+        assert 'SCORING WINDOW' in text, (col, text)
+        assert 'MEAN' in text, (col, text)
+    #  ... and the current ratio says, in the artifact, that it is NOT the published one.
+    cr = str(row['currentRatio'])
+    assert 'NOT THE NUMBER IN AggScoreTop100' in cr, cr
+    assert 'totalCurrentAssets/totalCurrentLiabilities' in cr, cr
+    assert '1.8197' in cr and '0.9591' in cr, cr
+
+
+def test_the_METRIC_BASIS_window_MATCHES_the_stage2_registry():
+    """THE NUMBER IN THE LABEL IS PINNED TO THE REGISTRY, NOT ASSERTED.
+
+    The window is `reporting_period.scale_window(stage2_metrics.window_quarters(key, nq),
+    rpy)`, i.e. the run's own `-nrperiods` scaled to the filer's frequency -- so `16` is a
+    DEFAULT, not a constant, and a label carrying a hardcoded number is one `-nrperiods`
+    change away from lying.  Recomputed here from the registry, which is the same
+    duplicate-and-enforce trade `conftest` makes for its guarded paths.
+
+    It also pins the WINDOW BASIS itself: if any of the three were ever moved to
+    `WINDOW_POINT_IN_TIME` the label would become wrong in the opposite direction, and that
+    is the change most likely to be made (it is what would finally reconcile the artifacts).
+    """
+    import reporting_period as rp
+    import reviewReference as rr
+    import stage2_metrics as sm
+
+    default_nq, quarterly_rpy = 16, 4
+    for key in ('currentRatio', 'bVpRatio', 'tbVpRatio'):
+        basis, _freq, _why = sm.STAGE2_METRIC_SPEC[key]
+        assert basis == sm.WINDOW_SCORING, (
+            '%s is no longer window-averaged (%r) -- METRIC_BASIS now describes the wrong '
+            'thing' % (key, basis))
+        w = rp.scale_window(sm.window_quarters(key, default_nq), quarterly_rpy)
+        assert str(w) in rr.METRIC_BASIS[key], (
+            'METRIC_BASIS[%r] does not state the registry window %d: %r'
+            % (key, w, rr.METRIC_BASIS[key]))
+
+
+def test_the_TWO_WINDOWS_of_ONE_COLUMN_are_both_reachable_and_DIFFERENT(panel):
+    """The divergence is a property of the data, not of a fixture -- so drive both readers.
+
+    `postBo._current_ratio_panel_table` (newest row, recomputed quotient) and
+    `stage2_metrics.postbm_metric` (mean of the vendor column over the scoring window) are
+    both run over ONE panel whose liquidity DETERIORATES, exactly as MGY's does.  The point
+    is that both numbers are correct and they are not comparable -- which is why the label
+    has to say which is which.
+    """
+    import reporting_period as rp
+    import stage2_metrics as sm
+
+    #  Newest-first, deteriorating: newest quarter below 1.0, the mean well above it.
+    df = _cr_panel_frame(source='MGY')
+    ratios = [0.9591, 1.1003, 1.5361, 1.4721, 1.4439, 1.3338, 1.4154, 1.4748]
+    df = df.sort_values('date', ascending=False).reset_index(drop=True)
+    df['totalCurrentLiabilities'] = 1.0e8
+    df['totalCurrentAssets'] = [r * 1.0e8 for r in ratios]
+    df['currentRatio'] = ratios
+
+    newest = pb._current_ratio_panel_table(df)['MGY']
+    windowed = sm.postbm_metric('currentRatio', 'currentRatio', df, len(ratios),
+                                rpy=rp.DEFAULT_ROWS_PER_YEAR)
+
+    assert round(newest, 4) == 0.9591, newest
+    assert windowed > 1.0 > newest, (windowed, newest)
+    #  THE CONSEQUENCE, STATED AS THE ASSERTION: the deck's 1.0 solvency line puts these two
+    #  correct numbers on OPPOSITE SIDES.  Only the newest-row reading is comparable to it.
+    assert (newest < 1.0) != (windowed < 1.0), (newest, windowed)
 
 
 # =========================================================================== #

@@ -42,6 +42,8 @@ ambiguous band resolves to UNKNOWN, and UNKNOWN is treated as QUARTERLY -- i.e. 
 today's behaviour, no change, counted and logged rather than guessed.
 """
 
+import re
+
 import numpy as np
 import pandas as pd
 
@@ -372,12 +374,21 @@ def frequency_by_source(cdx_df, verbose=False, csv=False):
     decoding FREQ_CONFLICT_COLUMN for sources served from the stored verdict -- so the
     watchdog reports on a panel that carries the ingest verdict (see FREQ_CONFLICT_COLUMN).
 
-    `csv` -- write ReportingFrequencyConflicts_<date>.csv.  Defaults to FALSE and is enabled
-    at exactly ONE site: postBo's UNIVERSE-WIDE read.  There are four `verbose=True` callers
-    and they run on DIFFERENT pools (the full universe, the top-100, Stage-1, the forensics);
-    if each wrote the shared filename, the last one to run -- typically a narrow pool with
-    nothing to report -- would CLOBBER the universe-wide list with a shorter or empty one.
-    The banner still prints at every site; only the artifact is single-writer.
+    `csv` -- write ReportingFrequencyConflicts_<date>.csv.  Defaults to FALSE here and is
+    enabled at exactly one site THROUGH THIS FUNCTION: postBo's UNIVERSE-WIDE read.  There
+    are four `verbose=True` callers and they run on DIFFERENT pools (the full universe, the
+    top-100, Stage-1, the forensics); if each wrote the shared filename, the last one to run
+    -- typically a narrow pool with nothing to report -- would CLOBBER the universe-wide
+    list with a shorter or empty one.  The banner still prints at every site.
+
+    *** "ONE WRITER" WAS NEVER TRUE AND THIS DOCSTRING ASSERTED IT (reviewer, S2-1,
+    2026-09-07). ***  `getData_fmp` calls `log_conflicts` DIRECTLY, bypassing this function,
+    and `log_conflicts`' own `csv` default is TRUE -- so the FETCH pass wrote the artifact
+    too, and postBo's later, NARROWER read then destroyed it.  On the 2026-09-01 run that
+    deleted the only record of `IXHL`.  The artifact is now scoped by `label`
+    (`ReportingFrequencyConflicts_<date>_FETCH.csv`), so both passes keep their findings;
+    see `_write_conflict_csv`.  The claim above is now about THIS FUNCTION only, which is
+    all it was ever entitled to say.
     """
     out = {}
     if cdx_df is None or 'source' not in getattr(cdx_df, 'columns', []):
@@ -487,20 +498,57 @@ def log_conflicts(conflicts, verbose=True, csv=True, n_examined=None,
                  if len(conflicts) > 40 else ''), flush=True)
         print('!' * 78, flush=True)
     if csv:
-        _write_conflict_csv(conflicts, verbose=verbose)
+        _write_conflict_csv(conflicts, verbose=verbose, label=label)
     return conflicts
 
 
-def _write_conflict_csv(conflicts, verbose=True):
-    """Write ReportingFrequencyConflicts_<date>.csv -- ALWAYS, even when empty.
+#  What a scope label may contain once it is in a filename -- same rule and same reason as
+#  `carveOut._REPLAY_LABEL_CLEAN`: a path separator in a basename is a directory that does
+#  not exist, i.e. a silent write failure inside the `except` below.
+_CONFLICT_LABEL_CLEAN = re.compile(r'[^A-Za-z0-9._-]+')
+
+
+def _write_conflict_csv(conflicts, verbose=True, label=''):
+    """Write ReportingFrequencyConflicts_<date>[_<label>].csv -- ALWAYS, even when empty.
 
     Header-only on zero conflicts, deliberately: the file's PRESENCE is the evidence that the
     check ran, so its absence is now a real signal rather than the ambiguity it used to be.
     Best-effort and fully swallowed -- a diagnostic must never be able to abort a 12-hour
-    fetch, which is why this is the one place that touches the filesystem."""
+    fetch, which is why this is the one place that touches the filesystem.
+
+    *** `label` IN THE FILENAME, AND IT COST A REAL FINDING TO GET HERE (reviewer, S2-1,
+    2026-09-07). ***  TWO PRODUCTION passes write this artifact and both are legitimate:
+    the FETCH pass (`getData_fmp`, raw un-snapped period-end dates, before the prune) and
+    postBo's universe-wide read (the stored ingest verdict, after it).  They examine
+    DIFFERENT POPULATIONS, so they are two facts, not one -- and until now they wrote the
+    same path and the second silently destroyed the first.
+
+    MEASURED on the shipped 2026-09-01 run (`logs/run_20260901_095625.log`):
+        line  95   [FETCH]  2 row(s) over 5,108 sources -- ECOB.L, IXHL
+        line 247   (postBo) 1 row  over 4,961 sources -- ECOB.L
+    The shipped `ReportingFrequencyConflicts_2026-09-01.csv` holds 1 row.  **`IXHL` --
+    flagged `period=quarterly / cadence=semiannual`, which is THE reclassification risk (a
+    real half-yearly filer scored as quarterly) -- appears exactly ONCE in that entire
+    5,222-line log, on the line the second write destroyed.**  So the run detected a name at
+    risk of being mis-scored and then deleted the only record of it.
+
+    THE EMPTY LABEL KEEPS THE CANONICAL NAME, and that assignment is deliberate rather than
+    alphabetical: postBo's universe-wide read is what has produced the shipped file for
+    weeks, and `Sbocker.allowlist_patterns`, `conftest._EVIDENCE_GLOBS` and `.gitignore` all
+    carry `ReportingFrequencyConflicts_*.csv`.  So the canonical artifact does not change
+    meaning, and the FETCH pass's file matches the same glob -- it ships and is
+    never-committed with no list edits anywhere.
+
+    STILL NOT ROUTED THROUGH `transfer_utils.EVIDENCE_DIR` -- this writer resolves against
+    the CWD, and it is the SECOND one register Q-29 did not move (`carveOut`'s
+    `CurrencyFloorFlips` is the other; an earlier note of mine claimed that was the only
+    one, and it was wrong).  Moving it would break every test that isolates by `chdir`
+    alone and drop writes on the tracked repo root.  Flagged, not fixed here."""
     try:
-        fn = ('ReportingFrequencyConflicts_%s.csv'
-              % pd.Timestamp.today().strftime('%Y-%m-%d'))
+        _lab = _CONFLICT_LABEL_CLEAN.sub('-', str(label or '')).strip('-')
+        fn = ('ReportingFrequencyConflicts_%s%s.csv'
+              % (pd.Timestamp.today().strftime('%Y-%m-%d'),
+                 ('_%s' % _lab) if _lab else ''))
         pd.DataFrame(list(conflicts),
                      columns=['source', 'by_period', 'by_cadence']).to_csv(fn, index=False)
         if verbose:

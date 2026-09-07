@@ -267,14 +267,47 @@ _EVIDENCE_GLOBS = (
     'removed_data_quality_*.csv',
 )
 
+#  RULE E's DIRECTORY half: the pipeline's replay-evidence directory, relative to the repo
+#  root.  MUST equal `carveOut.REPLAY_EVIDENCE_SUBDIR`; not imported, for the reason given
+#  in `_guard_classify`, and kept in step by
+#  `test_repo_write_guard.test_RULE_E_replay_directory_MATCHES_carveOuts_constant`.
+_GUARDED_REPLAY_DIR = 'replay_evidence'
+_GUARDED_REPLAY_DIR_KEY = _os.path.normcase(_GUARDED_REPLAY_DIR)
+
 _TRACKED = frozenset()          # normcase'd absolute paths of git-tracked files
 _EVIDENCE_SNAPSHOT = {}         # protected path -> sha1 at session start
 _GUARD_INSTALLED = []           # (owner, attr, original) triples, for uninstall
 _GUARD_ARMED = [False]
 
 
-class RepoWriteBlocked(RuntimeError):
-    """A test tried to write, delete or rename a protected file inside the repo."""
+class RepoWriteBlocked(BaseException):
+    """A test tried to write, delete or rename a protected file inside the repo.
+
+    *** `BaseException`, NOT `RuntimeError`, AND THAT IS THE WHOLE POINT (reviewer, S2-3,
+    2026-09-07). ***  Every one of the pipeline's TEN evidence writers wraps its write in
+    `except Exception` -- deliberately, because a diagnostic must never abort a 12-hour
+    fetch: `adhoc_penalty:265`, `carveOut:4261/4456`, `getData_gen:682/1356`,
+    `metric_share_cap:1263`, `postBoRank:2485`, `reporting_period:511`, `stage1_veto:1087`,
+    `transfer_utils:264`.  While this class was a `RuntimeError`, every one of those caught
+    it: the guard still BLOCKED the write, but the refusal came out as a one-line
+    `WARNING: could not write <thing>` in a suite that then went green.
+    THE GUARD WAS WORKING AND NOBODY COULD TELL.  That is how a 13.6 MB replay report went
+    unnoticed for a full `test_universes.py` run on 2026-09-07, and why the earlier
+    root-level version of the same write had never been reported either.
+    `output/` and `logs/` are gitignored, so `git status` cannot be the backstop.
+
+    `BaseException` is not caught by a bare `except Exception`, so a refusal now propagates
+    out of the writer and ERRORS THE TEST that caused it, by name, at the write.  It is the
+    same reasoning that makes `KeyboardInterrupt` and `SystemExit` BaseExceptions: they are
+    control-flow decisions the caller's error handling is not entitled to overrule.
+
+    WHAT THIS COSTS, stated because it is a real behaviour change: a test that TRIGGERED an
+    evidence writer and relied on the warn-and-continue now fails until it isolates itself
+    (`monkeypatch.setattr(transfer_utils, 'EVIDENCE_DIR', str(tmp_path))` -- the message
+    below says so).  That is the intended cost; the alternative is a guard whose findings
+    are invisible.  `pytest.raises` handles `BaseException` subclasses unchanged, so
+    `test_repo_write_guard` needs nothing.
+    """
 
 
 def _guard_load_tracked():
@@ -321,6 +354,41 @@ def _guard_classify(path, kind='write'):
                 return ('RULE E: %s carries a run-evidence artifact name and this is the '
                         'REPO ROOT.  A test may not drop pipeline evidence into the repo.'
                         % ap)
+    #  RULE E EXTENDED TO THE REPLAY EVIDENCE DIRECTORY (register Q-93, 2026-09-07).
+    #
+    #  WHY IT IS NEEDED, MEASURED RATHER THAN ANTICIPATED.  `carveOut.partition_universe`
+    #  now writes an offline/PIT pass's evidence to `<EVIDENCE_DIR>/replay_evidence/`
+    #  instead of over the run's own `DedupSurvivorReport_<date>.csv`.  That is the point of
+    #  the change -- but a subdirectory is not the repo ROOT, so the basename rule above
+    #  does not reach it.  Running `test_universes.py` once after the change dropped a
+    #  13.6 MB `DedupSurvivorReport_2026-09-07_replay_unlabelled.csv` into the repo (its
+    #  fixtures carve a 1,000-name pool and `EVIDENCE_DIR` is not monkeypatched there,
+    #  which is exactly the trap the message below describes).  Under the OLD code that
+    #  same write hit the repo root and this rule DID refuse it -- and nobody ever saw the
+    #  refusal, because `RepoWriteBlocked` was a `RuntimeError` and the writer's
+    #  `except Exception` turned it into one WARNING line.  See the class docstring.
+    #
+    #  A DIRECTORY RULE, NOT MORE GLOBS.  Everything under this directory is by construction
+    #  a run artifact, so the rule is "no test may write here at all" and it needs no
+    #  maintenance as writers are added -- unlike `_EVIDENCE_GLOBS`, which is the MAINTAINED
+    #  list and whose staleness is this file's standing complaint.
+    #
+    #  THE PATH IS DUPLICATED FROM `carveOut.REPLAY_EVIDENCE_SUBDIR` AND A TEST ENFORCES
+    #  THE SYNC -- the same trade this file already makes for `_EVIDENCE_GLOBS` versus
+    #  `Sbocker.allowlist_patterns`, and for the reason stated at the top: `conftest` is
+    #  loaded BEFORE collection, so importing the pipeline here would put its whole import
+    #  graph (and its import-time side effects) in front of every pytest invocation in the
+    #  repo -- and `_guard_classify` runs on EVERY `open()` in the suite, so it is the last
+    #  place to put an import.  The constant has already moved once (`output/replay` ->
+    #  `replay_evidence`, because `output/` ships whole via `Sbocker.allowlist_dirs` and a
+    #  RECURSIVE `copytree`), so the drift risk is real and is covered by
+    #  `test_repo_write_guard.test_RULE_E_replay_directory_MATCHES_carveOuts_constant`.
+    if kind == 'write':
+        rel = key[len(_REPO_ROOT_KEY):].lstrip(_os.sep)
+        if rel.startswith(_GUARDED_REPLAY_DIR_KEY + _os.sep):
+            return ('RULE E: %s is inside the pipeline REPLAY-EVIDENCE directory '
+                    '(%s/, see carveOut.evidence_csv_path).  A test may not drop pipeline '
+                    'evidence into the repo.' % (ap, _GUARDED_REPLAY_DIR))
     return None
 
 

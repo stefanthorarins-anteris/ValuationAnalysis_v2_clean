@@ -418,7 +418,17 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
         #  so the three offline carve callers (refit, the depth grid, the tuner) are untouched.
         carve = co.partition_universe(BoScore_df, cdx_df, dmdic.get('Tickers_df'),
                                       mcap_floor=25e6, cohort_head=25,
-                                      dollarvol_floor=_dv_floor)
+                                      dollarvol_floor=_dv_floor,
+                                      #  THE PRODUCTION RUN, AND THE ONLY CALLER THAT SAYS
+                                      #  SO (register Q-93).  `replay_label=None` is what
+                                      #  claims `DedupSurvivorReport_<date>.csv` and
+                                      #  `CurrencyFloorFlips_<date>.csv`; every offline/PIT
+                                      #  caller inherits the default and writes under
+                                      #  `output/replay/` instead, so the file named for
+                                      #  the run describes the run.  On 2026-09-01 ten
+                                      #  replay passes overwrote this file and the last one
+                                      #  won.
+                                      replay_label=None)
         general_scores = carve['general']
         gp_count = len(general_scores)
         diag = carve['diagnostics']
@@ -1107,7 +1117,12 @@ def writeResWrapper(resdic):
     try:
         resdic['xlsx_report'] = createPresentation(
             fb_df, mscore, cscore, baseurl, api_key, ntopxlsx, fname_presentationtop,
-            years, flag_df, bands=marketcap_bands)
+            years, flag_df, bands=marketcap_bands,
+            #  THE SAME FRAME `writeBoAggToCSV` GETS, twelve lines above (register Q-96).
+            #  It is what makes the workbook's current ratio and the CSV's the same number:
+            #  one panel, one function (`_current_ratio_panel_table`), two artifacts.
+            #  `cdx_dftop100` covers the top-100, so it covers these twenty names.
+            cdx_df=resdic.get('cdx_dftop100'))
     except Exception as _e:
         print(f'WARNING: presentation XLSX stage failed ({type(_e).__name__}: {_e}); '
               f'{fname_presentationtop} may be missing or partial. Every LATER deliverable '
@@ -1275,12 +1290,37 @@ def writeResWrapper(resdic):
     # would be cross-sectional sector-neutralization, CEO-ratified OFF). Gated internally
     # on carve labels present (pre-carve run -> skipped with a note) and fully guarded so
     # it can never crash the deliverables. Filenames travel with the other deliverables.
+    #
+    #  DECLARED BEFORE THEY ARE WRITTEN (register Q-95, closed 2026-09-07).  These were the
+    #  LAST TWO deliverables still appended AFTER their write returned -- so a failed write
+    #  removed them from the declaration, and `deliverables.audit_deliverables`, whose
+    #  expected set IS this declaration, could not report them missing.  That residual is
+    #  named in `deliverables`' own "WHAT THE AUDIT CANNOT DETECT" block.
+    #
+    #  THE NAMES ARE NOT RE-DERIVED HERE, AND THAT IS THE POINT.  Both the filenames AND
+    #  the three preconditions that decide whether either file exists at all (cohort
+    #  labels, a captured raw-metric frame, full cohort membership) live in
+    #  `reviewReference`; guessing them here would be the second-enumeration defect this
+    #  repo has logged twice, and it would be worse than the hole: a caller that declared
+    #  two files a legitimate PRE-CARVE run was never going to write would turn a correct
+    #  run into an exit-2.  So `plan_live` answers both questions, returns [] with a stated
+    #  reason when the gate is closed, and `emit_live` calls the SAME function -- there is
+    #  no second copy of either the names or the gate.
     reviewref_fnames = []
     try:
         import reviewReference as rr
-        reviewref_fnames = rr.emit_live(resdic, fidag, datasource, tickerfilter)
+        _rr_plan = rr.plan_live(resdic, fidag, datasource, tickerfilter)
+        #  DECLARED HERE, i.e. BEFORE the write attempt on the next line.
+        reviewref_fnames = list(_rr_plan.get('files') or [])
+        rr.emit_live(resdic, fidag, datasource, tickerfilter)
     except Exception as _e:
-        print(f'WARNING: review-reference artifacts skipped ({type(_e).__name__}: {_e})')
+        #  LOUD, and it names the consequence -- the 2026-09-01 lesson is that one WARNING
+        #  at line 2209 of a 5,222-line log is not a report.  Whatever `plan_live` returned
+        #  STAYS declared: that is what makes a failed write catchable at all.
+        print(f'!!! REVIEW-REFERENCE STAGE FAILED ({type(_e).__name__}: {_e}); '
+              f'{len(reviewref_fnames)} artifact(s) are DECLARED, so the end-of-run '
+              f'deliverable audit will report any that are absent as MISSING and the run '
+              f'will exit 2. Every LATER deliverable still runs.', flush=True)
 
     # ------------------------------------------------------------------------------ #
     #  UNIVERSE-PROVENANCE SIDECAR (2026-08-03).                                       #
@@ -2718,7 +2758,22 @@ def writeBoAggToCSV(fb_df, mscore, cscore, baseurl, api_key, ntopagg, fname_AggS
     return flag_df
 
 def createPresentation(finalBoRank_df, mscore, cscore, baseurl, api_key, topn, fname, years, flag_df=None,
-                       bands=None):
+                       bands=None, cdx_df=None):
+    """`cdx_df` -- `resdic['cdx_dftop100']`, the run's OWN fundamentals panel for these
+    names.  It supplies the ONE current ratio this sheet publishes (see `XL_CURRATIO_CELL`),
+    computed by `_current_ratio_panel_table`, i.e. the SAME FUNCTION over the SAME FRAME
+    that fills the `currentRatio` column of `AggScoreTop100`.
+
+    THE FUNCTION IS RE-CALLED RATHER THAN THE VALUE PASSED IN, and that is the established
+    shape here, not a shortcut: `generate_presentation.py` re-calls `postBo._pe_ttm_panel_
+    table(cdx_df)` for the deck's P/E for the same reason.  A pure function over one frame
+    cannot return two answers, so there is no second basis to keep in step -- whereas
+    threading a precomputed dict through `writeResWrapper` into two stages gives the value a
+    life of its own between them.  The cost is one groupby over a <=100-name panel.
+
+    `None` -> the current-ratio cell reads `'N/A'` on every page and the stage SAYS SO
+    (see the empty-table line after the loop).  It is never filled from the vendor here.
+    """
     #test
     #fname = fname_spreadSheet
     #topn = 20
@@ -2795,6 +2850,16 @@ def createPresentation(finalBoRank_df, mscore, cscore, baseurl, api_key, topn, f
     pbar = tqdm(total=len(symblist), desc='XLSX presentation', unit='page', disable=None,
                 smoothing=0.05, dynamic_ncols=True)
     _pages_skipped = []
+    #  --- THE ONE CURRENT RATIO, RESOLVED ONCE, OFFLINE, BEFORE THE LOOP ----------------
+    #  Register Q-96.  See `XL_CURRATIO_CELL` for the two numbers this replaces and for why
+    #  it is a cell and not a column.  Built ONCE for the same reason the AggScore CSV builds
+    #  it once and the volume map above is resolved once: it is a groupby over the panel, and
+    #  doing it per page would be twenty passes over the same frame for twenty lookups.
+    #  `_current_ratio_panel_table` never raises (it returns {} on any failure), so this line
+    #  cannot cost a page -- but an EMPTY table is reported below rather than left to look
+    #  like a run in which no company had a current ratio.
+    _cr_panel = _current_ratio_panel_table(cdx_df)
+    _cr_absent = []
     #  THE STAGE DECLARES WHAT IT MEANT TO WRITE (2026-09-02).  On 2026-09-01 all twenty
     #  pages were skipped and the file shipped as one empty sheet, and no consumer could
     #  tell that from a legitimately small run, because this function returned None: the
@@ -2913,16 +2978,43 @@ def createPresentation(finalBoRank_df, mscore, cscore, baseurl, api_key, topn, f
         #  a reader can tell the vendor's fiscal-year price from the live profile quote in
         #  the CSV's `price` column and from the DCF endpoint's quote in `Price` below.
         #
-        #  KNOWN AND DELIBERATELY NOT FIXED HERE (flagged, not smoothed over): `Earnings
-        #  yield %` is the reciprocal of the vendor P/E that was just removed, so a reader
-        #  who divides 100 by it recovers the vendor's number.  It is kept because the
-        #  ruling named the P/E, the Graham and `priceFairValue`, and dropping a fourth
-        #  column is a product call, not a cleanup -- the header is what stops it being
-        #  read as ours.  Same for `Current ratio`, which is the VENDOR's here while the
-        #  AggScore CSV computes ours from the panel: the same two-numbers-for-one-fact
-        #  shape as the P/E, one column over, still open.
+        #  `Current ratio` IS NO LONGER IN THIS TABLE (register Q-96, closed 2026-09-07).
+        #  It was the last vendor survivor of the 2026-09-03 ruling: FMP's fiscal-year
+        #  reading here against ours from the panel in `AggScoreTop100` -- TNK 7.9788 vs
+        #  9.9860 on the shipped 08-31 pair.  The ONE current ratio is now a side CELL on
+        #  this same sheet, computed by the CSV's own `_current_ratio_panel_table`; see
+        #  `XL_CURRATIO_CELL` for why a point-in-time number may not be written down a
+        #  ten-row annual column.
+        #
+        #  THREE COLUMNS THAT REMAIN ARE VENDOR READINGS OF QUANTITIES THIS PIPELINE ALSO
+        #  COMPUTES, AND THEY ARE FLAGGED RATHER THAN CHANGED -- the ruling named the P/E,
+        #  the Graham and `priceFairValue`, and the CEO's own note is that dropping a
+        #  further column is a product call, not a cleanup.  MEASURED on the shipped
+        #  2026-08-31 pair (TNK), strongest case first, so the next ruling has numbers:
+        #
+        #    1. `Dividend yield %` -- THE SAME SHAPE THE CURRENT RATIO JUST HAD, on the
+        #       face and not one step away: this column is FMP's annual reading (3.7325)
+        #       while `AggScoreTop100` publishes ours, TTM from the panel (3.0673).  One
+        #       fact, two numbers, both shipped, in the two artifacts read side by side.
+        #       If the current ratio had to move, so does this -- the only reason it has
+        #       not is that it is his call and the two are not the same call.
+        #    2. `Earnings yield %` -- the RECIPROCAL of the vendor P/E deleted on
+        #       2026-09-03, and the reconstruction is exact: 100/18.9976 = 5.264 against
+        #       the 5.2631 that was removed from the next column.  So the deletion moved
+        #       the vendor's P/E one algebraic step, it did not remove it.  It bites harder
+        #       than the current ratio did, because `earnYield` is a SCORED,
+        #       weight-bearing Stage-2 metric, where `uCurrentRatio` is evidence-counting
+        #       only.  WHAT KEEPS IT: this column is a TEN-YEAR SERIES and its information
+        #       is the trend; our panel answers one date, so deleting the column deletes
+        #       the only earnings-yield history in any deliverable and replaces it with
+        #       nothing.  A defensible resolution exists and is NOT taken here -- keep the
+        #       vendor series, add ONE point-in-time cell carrying ours, exactly as the
+        #       current ratio just did.
+        #    3. `Price-to-book` -- reciprocal of `bVpRatio`, also scored and also published
+        #       (RawMetricsTop100 has TNK at 1.0144, i.e. P/B 0.9858, against 0.9046 here).
+        #       Same argument as 2, one degree weaker: no deliverable prints a P/B.
         symb_df = pd.DataFrame(
-            columns=['Symbol', 'Date', XL_EARNYIELD_COL, XL_PTB_COL, XL_CURRATIO_COL,
+            columns=['Symbol', 'Date', XL_EARNYIELD_COL, XL_PTB_COL,
                      XL_DIVYIELD_COL, XL_PRICE_COL])
         symb_df['Symbol'] = fr['symbol']
         symb_df['Date'] = fr['date']
@@ -2944,7 +3036,6 @@ def createPresentation(finalBoRank_df, mscore, cscore, baseurl, api_key, topn, f
         symb_df[XL_EARNYIELD_COL] = (
             pd.to_numeric(km.earningsYield, errors='coerce') * 100).apply(_xl_num)
         symb_df[XL_PTB_COL] = pd.to_numeric(km.ptbRatio, errors='coerce').apply(_xl_num)
-        symb_df[XL_CURRATIO_COL] = pd.to_numeric(km.currentRatio, errors='coerce').apply(_xl_num)
         #  NO `.fillna(0)` (finding 3, 2026-09-03).  This column WAS
         #  `(km.dividendYield.fillna(0)*100)`, so a company FMP holds no dividend figure for
         #  printed `0.0000` -- an affirmative claim that it pays nothing, on the page the CEO
@@ -3048,6 +3139,29 @@ def createPresentation(finalBoRank_df, mscore, cscore, baseurl, api_key, topn, f
             ws.cell(row=psdf_row + 1, column=psdf_col + 5).value = None
         ws.cell(row=psdf_row + 2, column=psdf_col + 5).value = (
             'as of %s' % _vasof if _vasof else 'as of unknown -- lookup unavailable')
+
+        # --- THE ONE CURRENT RATIO, AND IT IS OURS (register Q-96) -----------------------
+        # Computed by `_current_ratio_panel_table` -- the SAME function over the SAME frame
+        # that fills `AggScoreTop100`'s `currentRatio` -- so this cell and that column cannot
+        # be two different numbers for one fact, which is what they were until 2026-09-07
+        # (TNK 7.9788 here against 9.9860 there on the shipped 08-31 pair).
+        #
+        # IT SITS IN THE SIDE BLOCK, WITH `beta` AND `Market Cap` AND `Average volume`, and
+        # not in the table, because it is a POINT-IN-TIME reading and that table is a ten-row
+        # ANNUAL history.  The header names the basis so the cell cannot be read as the
+        # vendor's fiscal-year figure that used to be one column over.
+        #
+        # `_xl_num`, so every shape of absence -- name not in the panel, no usable
+        # totalCurrentAssets/totalCurrentLiabilities, an impossible <=0 the value guard
+        # refused -- reads as this sheet's own `'N/A'`.  NO VENDOR FALLBACK: the only vendor
+        # figure in scope on this page is the ANNUAL one, which is a third basis, so an
+        # unanswerable name gets absence and is NAMED in the log after the loop.
+        ws.cell(row=psdf_row, column=psdf_col + 6).font = bold_font
+        ws.cell(row=psdf_row, column=psdf_col + 6).value = XL_CURRATIO_CELL
+        _cr_x = _cr_panel.get(symb)
+        if _cr_x is None:
+            _cr_absent.append(symb)
+        ws.cell(row=psdf_row + 1, column=psdf_col + 6).value = _xl_num(_cr_x)
 
         ws.cell(row=psdf_row + 5, column=psdf_col).font = bold_font
         ws.cell(row=psdf_row + 5, column=psdf_col).value = 'Rating Recommendation'
@@ -3158,6 +3272,28 @@ def createPresentation(finalBoRank_df, mscore, cscore, baseurl, api_key, topn, f
 
         pbar.update(n=1)
 
+    #  THE CURRENT-RATIO CELL GETS THE SAME TWO LINES THE CSV's COLUMN GETS, and for the
+    #  same reason: a cell that reads 'N/A' cannot tell the reader whether this company has
+    #  no usable balance sheet on the panel or the computation did not run at all.  The
+    #  SECOND line is the one the Graham column learned the hard way (reviewer L-2) -- an
+    #  all-empty column is worse than a wrong one, because nobody goes looking for a number
+    #  that was never there.
+    if _cr_absent:
+        gdg.bar_print(
+            'Current ratio: %d of %d page(s) publish N/A -- our own panel could not answer '
+            '(name absent from it, or no usable totalCurrentAssets/totalCurrentLiabilities '
+            'on its newest row): %s. There is NO vendor fallback on this sheet by design; '
+            'the only vendor figure here is the ANNUAL one, which is a different basis.'
+            % (len(_cr_absent), len(symblist), ', '.join(map(str, _cr_absent[:20]))))
+    if not _cr_panel:
+        gdg.bar_print(
+            'Current ratio: THE PANEL TABLE IS EMPTY -- every page reads N/A. This is a '
+            'FAILURE of the computation, not a property of these companies: cdx_df was not '
+            'passed to createPresentation, or totalCurrentAssets / totalCurrentLiabilities '
+            'is missing from the panel, or postBo._current_ratio_panel_table returned {}. '
+            'The AggScore CSV prints the same finding for the same reason -- check it before '
+            'reading this workbook.')
+
     # Still inside the bar's lifetime -- `pbar.close()` is below the workbook save.
     if _pages_skipped:
         gdg.bar_print('PRESENTATION SKIPPED-PAGE SUMMARY: %d of %d page(s) omitted for empty/failed '
@@ -3202,9 +3338,55 @@ def format_num(x):
 #  second, empty column beside the real one instead of raising.
 XL_EARNYIELD_COL = 'Earnings yield % (FMP annual, vendor price)'
 XL_PTB_COL = 'Price-to-book (FMP annual, vendor price)'
-XL_CURRATIO_COL = 'Current ratio (FMP annual)'
 XL_DIVYIELD_COL = 'Dividend yield % (FMP annual, vendor price)'
 XL_PRICE_COL = 'Price (FMP DCF-endpoint quote, trading currency)'
+
+#  =========================================================================== #
+#  THE CURRENT RATIO IS OURS ON THIS SHEET TOO, AND IT IS A CELL, NOT A COLUMN   #
+#  (register Q-96, CEO ruling of 2026-09-03 applied)                            #
+#  =========================================================================== #
+#  WHAT IT WAS.  `Current ratio (FMP annual)` was a column of the history table above,
+#  filled from `km.currentRatio` -- FMP's fiscal-year reading -- while `AggScoreTop100`
+#  published OURS for the same name, computed from the run's own panel by
+#  `_current_ratio_panel_table`.  MEASURED on the shipped 2026-08-31 workbook and CSV,
+#  TNK, the #1 name of that run:
+#
+#      TNK, 2026-08-31        AggScoreTop100        PresentationTop20.xlsx
+#      currentRatio           9.9860                7.9788   (row 2025-12-31)
+#
+#  One fact, two numbers, 25% apart, on the two artifacts the CEO reviews side by side --
+#  the identical shape as the P/E (2.4980 vs 5.26) that was deleted on 2026-09-03, one
+#  column over, and it was the last vendor survivor of that ruling.
+#
+#  AND IT IS NOT A ROUNDING QUARREL: `_current_ratio_panel_table` was run over that run's
+#  own saved `cdx_dftop100` and compared page by page.  ALL TWENTY pages published a
+#  different number from the CSV, and the replacement matches the shipped CSV cell on 20 of
+#  20.  ONE NAME CROSSES THE DECK'S SOLVENCY LINE:
+#
+#      MGY, 2026-08-31        XLSX  1.5361  (comfortably liquid)
+#                             CSV   0.9591  (below 1.0 -- `generate_presentation` flags
+#                                            `currentRatio < 1.0` as a solvency red flag)
+#
+#  So on the run the CEO last reviewed, the workbook and the deck gave OPPOSITE verdicts on
+#  one name's short-term solvency, and nothing on either artifact said which to believe.
+#  `ARX.TO` moved 0.7015 -> 0.8786 (below the line on both bases) and `STNG` 9.3329 ->
+#  6.9317; the rest move by less and none of them changes side.
+#
+#  WHY A SIDE CELL AND NOT A COLUMN, which is the whole reason this is not a one-line
+#  swap.  The table is a TEN-ROW ANNUAL HISTORY off `v3/ratios?period=annual`; our figure
+#  is ONE point-in-time reading off the run's own newest quarterly panel row.  Writing one
+#  number down ten annual rows would be a THIRD basis -- the exact objection that stopped
+#  the P/E and the Graham being recomputed into this table -- so the number goes where a
+#  point-in-time fact already belongs on this sheet: the side block that carries `Company`,
+#  `beta`, `Market Cap` and `Average volume`, none of which is an annual series either.
+#
+#  NO VENDOR FALLBACK HERE, DELIBERATELY, AND IT DIFFERS FROM THE CSV ON PURPOSE.  The CSV
+#  falls back to FMP's QUARTERLY `v3/ratios` reading when the panel cannot answer; the only
+#  vendor figure in scope on this page is the ANNUAL one, which is a different basis again.
+#  So an unanswerable name reads `'N/A'` -- absence, not a third basis -- and the run says
+#  which names those were.
+XL_CURRATIO_CELL = ('Current ratio (run panel: totalCurrentAssets/'
+                    'totalCurrentLiabilities, newest row)')
 
 
 def _xl_num(v):

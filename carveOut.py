@@ -52,6 +52,127 @@ import pandas as pd
 import scoringWeights as sw     # SINGLE SOURCE OF TRUTH for every scoring weight
 import transfer_utils as _tu   # EVIDENCE_DIR: where the run's evidence CSVs are written
 
+
+# =========================================================================== #
+#  WHERE AN EVIDENCE CSV GOES -- AND WHY A REPLAY MAY NOT GO WHERE THE RUN's DOES
+#  (register Q-93)                                                             #
+# =========================================================================== #
+#  THE DEFECT, MEASURED ON THE SHIPPED 2026-09-01 RUN.  `partition_universe` names its
+#  evidence CSVs after TODAY'S DATE and nothing else, so every caller writes the same path.
+#  The production carve-out deduped `2362 lines -> 2068 issuers (collapsed 294)`; the
+#  `DedupSurvivorReport_2026-09-01.csv` that shipped holds **666** collapses and is
+#  BYTE-IDENTICAL to the 08-31 file (md5 37f3fb01..., 87,720 bytes, both dates).  It
+#  describes a 4,959-line PIT dead-merged replay panel -- the LAST of ELEVEN writes to that
+#  one path in that run (line 259 was production; lines 2733, 2834, 2935, 3036, 3137, 3238,
+#  3339 are the seven anchors of the depth x horizon grid stage and 4040, 4137, 4237 are the
+#  three of the gate-attribution stage).  `CurrencyFloorFlips_2026-09-01.csv` was written
+#  eleven times for the same reason.  08-27 == 08-28 and 08-29 == 08-31 == 09-01 by md5, so
+#  the file named for a run has not described that run for weeks.
+#
+#  `DollarVolumeFloor` IS THE ONE THAT ESCAPED, AND IT SHOWS THE SHAPE OF THE FIX: it is
+#  written only when a caller asks for the traded-value floor, `postBoWrapper` is the only
+#  caller that ever asks, so it was written EXACTLY ONCE (log line 256).  Its protection is
+#  an OPT-IN whose default is the safe direction.  This is the same construction.
+#
+#  THE SAME DEFECT EXISTS ONE MODULE OVER AND `replay_label` DOES NOT REACH IT (reviewer,
+#  S2-1, 2026-09-07).  `ReportingFrequencyConflicts_<date>.csv` is written by TWO PRODUCTION
+#  passes -- `getData_fmp:323` (raw dates, 5,108 sources, log line 95) and `postBo:328`
+#  (post-prune, 4,961 sources, line 247) -- and the second destroyed the first, taking the
+#  only record of `IXHL` with it.  Neither is a replay, so the fix there is a SCOPE label on
+#  the filename, in `reporting_period._write_conflict_csv`.  Recorded here because an earlier
+#  version of this block asserted the collision set was exactly the two writers below.
+#
+#  THE DISCRIMINATOR IS THE CALL SITE, NOT A HEURISTIC -- `partition_universe`'s own
+#  docstring says so about `dollarvol_floor`, and for the same reason: an earlier cut of
+#  that guard keyed on `coverage_scope is not None` and was WRONG, because `refit.py` carves
+#  a point-in-time pool without passing a scope.  So `replay_label` is an explicit
+#  parameter, and its DEFAULT IS THE REPLAY PATH.  Production opts out by passing None.
+#  That inversion is the whole safety property: a new offline caller added next month
+#  CANNOT clobber the production artifact by forgetting something -- the worst it can do is
+#  write `..._replay_unlabelled.csv`, which is ugly on purpose.
+#
+#  `replay_evidence/` AT THE REPO ROOT -- NOT the repo root itself, and DELIBERATELY NOT
+#  `output/replay/`, WHICH IS WHERE THE FIRST CUT PUT IT AND WAS WRONG (reviewer, S2-2,
+#  2026-09-07).
+#
+#  WHY NOT THE ROOT.  `Sbocker.allowlist_patterns` carries live top-level globs
+#  `DedupSurvivorReport_*.csv` and `CurrencyFloorFlips_*.csv`.  A `_replay_` name at root
+#  MATCHES them, so ~20 near-identical files per run would ship to Drive and sit beside the
+#  production one -- "two files for one fact" re-created at the FILE level, in the folder the
+#  CEO opens to read the run's evidence.
+#
+#  WHY NOT `output/replay/` EITHER, AND THIS IS THE CORRECTION.  The first cut reasoned "a
+#  subdirectory matches no top-level glob", which is true and IRRELEVANT: `output/` is in
+#  `Sbocker.allowlist_dirs` and the copy is `shutil.copytree(dirpat, ..., ignore=
+#  _ignore_denied, dirs_exist_ok=True)` -- RECURSIVE, with `_ignore_denied` explicitly
+#  skipping directories (`if os.path.isdir(full): continue`) so it only ever drops DENIED
+#  FILES.  So every replay CSV would have shipped anyway, into `pipeline/output/replay/` on
+#  Drive.  Empirically confirmed: `HomeGDrive/pipeline/output/FxRates_2026-09-01.csv` could
+#  only have arrived through that branch.  The glob argument was answering the wrong question.
+#
+#  A ROOT-LEVEL DIRECTORY NOT IN `allowlist_dirs` IS THE ONLY SPELLING WHERE THE EXCLUSION IS
+#  STRUCTURAL.  `glob.glob('DedupSurvivorReport_*.csv')` resolves from the CWD and does not
+#  descend, and `copytree` only runs for the directories NAMED in `allowlist_dirs`.  So this
+#  needs no edit to the transfer code, no new denylist entry and no rule anyone has to
+#  maintain -- which is the point, because `_ignore_denied` would have been a third
+#  hand-maintained list beside `allowlist_patterns` and `conftest._EVIDENCE_GLOBS`, the two
+#  this repo already cites as "the same question asked twice".
+#
+#  WHY THEY DO NOT SHIP AT ALL.  The manifest's stated rule is that a file travels when it is
+#  the SOLE on-disk record of a decision affecting the shipped picks.  A replay pass affects
+#  nothing that ships, and its RESULT (the grid, the attribution counts) is already in the run
+#  log, which does travel.  CEO's call if he wants them; the argument is here and the
+#  mechanism is asserted against the REAL transfer function in
+#  `test_replay_evidence_isolation`, not against a substring of a path.
+#
+#  THEY ARE STILL ON DISK on the run machine, which is what diagnosing a replay pass needs,
+#  and they are now one file per labelled pass instead of one file overwritten ten times.
+#  `.gitignore` carries `replay_evidence/` by the repo's own standing rule for dated
+#  run-emitted CSVs that name universe members; the write guard (`conftest` RULE E), not
+#  `git status`, is what stops a test dropping one.
+#
+#  IT IS RELATIVE TO THE WRITER'S OWN BASE, WHICH IS NOT THE SAME FOR THE TWO WRITERS AND
+#  THAT IS DELIBERATE.  `DedupSurvivorReport` resolves against `transfer_utils.EVIDENCE_DIR`
+#  (the repo root, CWD-independent since Q-29); `CurrencyFloorFlips` still resolves against
+#  the CWD, because it was never routed through `EVIDENCE_DIR` and moving it here would
+#  break the isolation of every test that isolates by `chdir` alone (`test_universes` does)
+#  and drop its writes on the tracked repo root, tripping the write guard.  That gap is real
+#  and is FLAGGED, not fixed in this change: the production path of each writer is left
+#  BIT-IDENTICAL and only the replay branch is new.
+REPLAY_EVIDENCE_SUBDIR = 'replay_evidence'
+
+#  What a label may contain once it is in a filename.  A label reaches this from an anchor
+#  id, a weights mode or a saved-pickle date string, any of which can carry a path
+#  separator or a colon -- and a `/` in a basename is a directory that does not exist, i.e.
+#  a silent write failure inside a `try/except` that prints one WARNING line.
+_REPLAY_LABEL_CLEAN = re.compile(r'[^A-Za-z0-9._-]+')
+
+
+def evidence_csv_path(kind, replay_label, base_dir=None, stamp=None):
+    """Where `<kind>`'s evidence CSV for this pass belongs.
+
+    `replay_label is None`  -> THE PRODUCTION RUN.  `<base>/<kind>_<today>.csv`, i.e.
+        byte-identical to what every caller wrote before register Q-93.  Only
+        `postBo.postBoWrapper` passes None.
+    `replay_label` a string -> a REPLAY/PIT/offline pass.
+        `<base>/output/replay/<kind>_<today>_replay_<label>.csv`.  This is the DEFAULT
+        every other caller inherits, so forgetting to pass anything cannot cost the
+        production artifact.
+
+    `base_dir` -- the writer's own base, so each writer's replay file lands beside where
+    its production file goes.  `None` -> `transfer_utils.EVIDENCE_DIR`; `''` -> the CWD
+    (which is what `CurrencyFloorFlips` still uses -- see the block above).
+
+    `stamp` -- for tests; defaults to today, exactly as the writers did inline.
+    """
+    base = _tu.EVIDENCE_DIR if base_dir is None else base_dir
+    stamp = stamp or pd.Timestamp.today().strftime('%Y-%m-%d')
+    if replay_label is None:
+        return os.path.join(base, '%s_%s.csv' % (kind, stamp))
+    label = _REPLAY_LABEL_CLEAN.sub('-', str(replay_label)).strip('-')[:48] or 'unlabelled'
+    return os.path.join(base, REPLAY_EVIDENCE_SUBDIR,
+                        '%s_%s_replay_%s.csv' % (kind, stamp, label))
+
 # --- Financial-Services sub-classification patterns --------------------------
 # FIN-1 Investment Vehicles (CEF / investment trust / BDC): widened CEF keyword set
 # (adds investors / income fund / high income) so "...Investors"-style CEFs are caught.
@@ -3719,8 +3840,24 @@ def partition_universe(BoScore_df, cdx_df, tickers_df,
                        sector_pickle='sectorsdic_fmp.pickle', industry_pickle=None,
                        mcap_floor=25e6, cohort_head=25, dedup=True,
                        coverage_scope=None,
-                       dollarvol_floor=None):
+                       dollarvol_floor=None,
+                       replay_label='unlabelled'):
     """Partition the full BoScore-ranked universe.
+
+    `replay_label` -- WHOSE EVIDENCE CSVs THIS PASS IS WRITING (register Q-93).  This
+    function writes up to three dated evidence files (`DedupSurvivorReport`,
+    `CurrencyFloorFlips`, `DollarVolumeFloor`) and every caller used to write the SAME
+    path, so the analysis suite's ten PIT replay passes overwrote the production artifact
+    on every run -- the shipped `DedupSurvivorReport_2026-09-01.csv` describes a 4,959-line
+    replay panel (666 collapses) while the run's own carve collapsed 294, and it is
+    byte-identical to the 08-31 file.  See `evidence_csv_path` for the measurements.
+
+    `None` == THE PRODUCTION RUN and writes the production filenames.  Anything else --
+    INCLUDING THE DEFAULT -- writes `output/replay/<kind>_<date>_replay_<label>.csv`.
+    THE DEFAULT IS THE REPLAY PATH ON PURPOSE, the same inversion `dollarvol_floor` uses
+    and for the same reason stated below: an offline caller added later cannot damage the
+    production artifact by forgetting a parameter.  `postBo.postBoWrapper` is the only
+    caller that passes None.
 
     `coverage_scope` -- the subset of `BoScore_df['source']` the SECTOR-MAP COVERAGE GUARD is
     allowed to measure over.  `None` (default, and what production passes) means "the whole
@@ -4041,10 +4178,12 @@ def partition_universe(BoScore_df, cdx_df, tickers_df,
                         'dollarVolume_basis': _dv['dollarVolume_basis'].values[
                             _fl_mask.values],
                         'floor_usd': float(dollarvol_floor)})
-                    os.makedirs(_tu.EVIDENCE_DIR, exist_ok=True)
-                    _fl_fn = os.path.join(
-                        _tu.EVIDENCE_DIR, 'DollarVolumeFloor_%s.csv'
-                        % pd.Timestamp.today().strftime('%Y-%m-%d'))
+                    #  ONE PATH RULE FOR ALL THREE EVIDENCE WRITERS (register Q-93).  This
+                    #  one has never collided -- it is written only when a caller asks for
+                    #  the floor and only `postBoWrapper` ever asks -- but it goes through
+                    #  the same function so the next caller to ask cannot re-open the hole.
+                    _fl_fn = evidence_csv_path('DollarVolumeFloor', replay_label)
+                    os.makedirs(os.path.dirname(_fl_fn) or '.', exist_ok=True)
                     _fl.to_csv(_fl_fn, index=False)
                     print('  traded-value floor list written to: %s (%d row(s))'
                           % (_fl_fn, len(_fl)), flush=True)
@@ -4133,12 +4272,22 @@ def partition_universe(BoScore_df, cdx_df, tickers_df,
         try:
             _dd_rep = dedup_diag.get('report')
             if _dd_rep is not None and len(_dd_rep):
-                os.makedirs(_tu.EVIDENCE_DIR, exist_ok=True)
-                _dd_fn = os.path.join(
-                    _tu.EVIDENCE_DIR, 'DedupSurvivorReport_%s.csv'
-                    % pd.Timestamp.today().strftime('%Y-%m-%d'))
+                #  A REPLAY PASS MAY NOT WRITE THE RUN'S FILE (register Q-93).  Ten of the
+                #  eleven writes to this path on the 2026-09-01 run were PIT replay passes,
+                #  and the last one won -- so the file named for the run documented a
+                #  4,959-line dead-merged panel (666 collapses) and not the run's own carve
+                #  (2,362 -> 2,068, collapsed 294).  `replay_label=None` is production.
+                _dd_fn = evidence_csv_path('DedupSurvivorReport', replay_label)
+                os.makedirs(os.path.dirname(_dd_fn) or '.', exist_ok=True)
                 _dd_rep.to_csv(_dd_fn, index=False)
-                print('  dedup survivor report written to: %s' % _dd_fn, flush=True)
+                #  THE ROW COUNT IS ON THE LINE, beside the collapse count printed three
+                #  lines up, because those two numbers ARE the check: this report has one
+                #  row per DROPPED line, so `rows == n_collapsed` for the pass that wrote
+                #  it.  On the 09-01 log they read 294 and 666 and nothing put them
+                #  together.
+                print('  dedup survivor report written to: %s (%d row(s); this pass '
+                      'collapsed %d)'
+                      % (_dd_fn, len(_dd_rep), dedup_diag['n_collapsed']), flush=True)
         except Exception as _e:
             print('  WARNING: could not write dedup survivor report (%s)' % _e, flush=True)
         #  WHICH TERM DECIDED, as a line an operator reads without opening the CSV. The two
@@ -4323,8 +4472,15 @@ def partition_universe(BoScore_df, cdx_df, tickers_df,
         # longer applied to anything. Kept in the CSV so the reversal is a one-line change
         # with the evidence already in hand.
         _fx_rows['retired_suffix_fx_rate'] = _fx_rows['source'].map(_suffix_fx_to_usd)
-        _fn = ('CurrencyFloorFlips_%s.csv'
-               % pd.Timestamp.today().strftime('%Y-%m-%d'))
+        #  `base_dir=''` KEEPS THE PRODUCTION PATH BIT-IDENTICAL (register Q-93).  This
+        #  writer resolves against the CWD, not `transfer_utils.EVIDENCE_DIR` -- the one
+        #  evidence writer Q-29 never moved.  Routing it through EVIDENCE_DIR here would
+        #  break every test that isolates by `chdir` alone (`test_universes` does) and drop
+        #  its writes on the tracked repo root.  So only the REPLAY branch is new; the CWD
+        #  gap is flagged, not fixed in this change.
+        _fn = evidence_csv_path('CurrencyFloorFlips', replay_label, base_dir='')
+        if os.path.dirname(_fn):
+            os.makedirs(os.path.dirname(_fn), exist_ok=True)
         _fx_rows.to_csv(_fn, index=False)
         print('  currency-floor flip list written to: %s' % _fn, flush=True)
     except Exception as _e:

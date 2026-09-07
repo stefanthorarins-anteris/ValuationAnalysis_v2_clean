@@ -155,7 +155,9 @@ class PitRankContext:
                 #  structurally cannot cover.
                 uni = sorted(dh.carve_general_universe(
                     uni, self.merged["cdx_df"], tickers_df, lambda *a: None,
-                    coverage_scope=set(self.dmdic["cdx_df"]["source"].dropna().unique())))
+                    coverage_scope=set(self.dmdic["cdx_df"]["source"].dropna().unique()),
+                    #  register Q-93: replay evidence, per anchor, never the run's.
+                    replay_label='tuner_%s' % as_of))
             self._uni_cache[as_of] = uni
         return self._uni_cache[as_of]
 

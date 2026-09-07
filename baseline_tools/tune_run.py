@@ -136,7 +136,9 @@ class FastPitContext:
                 uni = sorted(dh.carve_general_universe(
                     uni, self.merged["cdx_df"], self.dmdic.get("Tickers_df"),
                     lambda *a: None,
-                    coverage_scope=set(self.dmdic["cdx_df"]["source"].dropna().unique())))
+                    coverage_scope=set(self.dmdic["cdx_df"]["source"].dropna().unique()),
+                    #  register Q-93: replay evidence, per anchor, never the run's.
+                    replay_label='tunerun_%s' % as_of))
             self._uni[as_of] = uni
         return self._uni[as_of]
 
@@ -387,7 +389,10 @@ class CohortPartition:
                                          mcap_floor=25e6, cohort_head=25,
                                          coverage_scope=set(
                                              self.dmdic["cdx_df"]["source"]
-                                             .dropna().unique()))
+                                             .dropna().unique()),
+                                         #  register Q-93: replay evidence, per anchor,
+                                         #  never the run's filenames.
+                                         replay_label='tunecohort_%s' % as_of)
             self._labels[as_of] = part["labels"]
         return self._labels[as_of]
 
