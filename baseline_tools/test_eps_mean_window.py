@@ -320,68 +320,158 @@ def test_metric_is_scale_invariant_a_share_split_does_not_move_it():
 # --------------------------------------------------------------------------- #
 #  Every caller -- the sweep (the partial-sweep defect class)                  #
 # --------------------------------------------------------------------------- #
+#  *** THESE GUARDS USED TO PIN THE ARGUMENT STRING LITERALLY, AND THAT WAS THE WRONG
+#  INSTRUMENT (2026-09-07).  The inventory held `"sm.eps_to_eps_mean(tempcdx, rpy=rpy)"` as a
+#  substring and the nq guard asserted `args.count(",") <= 1`, i.e. "exactly one keyword
+#  argument" -- which was NEVER the property either test cared about.  Adding a THIRD, unrelated
+#  keyword (`reason=`, the Q-97 NaN-reason out-parameter) turned all three red on a call site
+#  that satisfies every property they exist to protect.
+#  A comma count is also wrong for two reasons beyond that: a nested call
+#  (`rpy=rp.rows_per_year(fmap, t)`) or a dict literal in any argument contains commas of its
+#  own, so the count was only ever coincidentally right.
+#  THE PROPERTIES, STATED, AND CHECKED WITH `ast` -- which is what this repo already prefers for
+#  call-site guards, for exactly this reason:
+#    (1) the call passes `rpy=` explicitly;
+#    (2) it does NOT pass the ambient scoring `nq` -- not positionally, not as `nq=`, and not
+#        smuggled in as `rpy=nq`;
+#    (3) any OTHER keyword is permitted.  The baseline window and the frequency are the only two
+#        things these guards are about; a diagnostic out-parameter is none of their business.
+#  NOTHING IS LOOSENED: (1) and (2) are the whole of what the literal string encoded, and (2) is
+#  now stronger than the substring test was -- it catches `nq` inside a nested expression, which
+#  a `"nq" not in args` scan would flag only by accident and a comma count not at all.
+_AMBIENT_NQ_NAMES = ("nq", "_nq", "scoring_nq")
+
+
+def _eps_mean_calls(src, path="<src>"):
+    """Every `eps_to_eps_mean(...)` Call node in `src`, by AST rather than by regex.
+
+    Matches both the attribute form (`sm.eps_to_eps_mean(...)`) and a bare import
+    (`eps_to_eps_mean(...)`), so a call site that changes its import style is still seen.
+    """
+    import ast
+    out = []
+    for node in ast.walk(ast.parse(src, filename=path)):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+        if name == "eps_to_eps_mean":
+            out.append(node)
+    return out
+
+
+def _eps_call_violations(src, path="<src>"):
+    """[(lineno, reason)] for every `eps_to_eps_mean` call in `src` that breaks a property.
+
+    TAKES SOURCE TEXT, not a path, so the mutation proof can feed it a deliberately-broken call
+    site without touching the tree -- which is the only way to show these guards actually bite.
+    An empty list means every call in the file is correct.
+    """
+    import ast
+    bad = []
+    for node in _eps_mean_calls(src, path):
+        kw = {k.arg: k.value for k in node.keywords if k.arg is not None}
+        has_splat = any(k.arg is None for k in node.keywords)
+        if len(node.args) > 1:
+            bad.append((node.lineno, "passes a SECOND POSITIONAL argument, which the signature "
+                                     "binds to `nq` -- the baseline window"))
+        if "nq" in kw:
+            bad.append((node.lineno, "passes `nq=` explicitly; the baseline must come from "
+                                     "stage2_metrics.EPS_MEAN_BASE_NQ"))
+        if "rpy" not in kw and not has_splat:
+            bad.append((node.lineno, "does not pass `rpy=`"))
+        rpy_val = kw.get("rpy")
+        if isinstance(rpy_val, ast.Name) and rpy_val.id in _AMBIENT_NQ_NAMES:
+            bad.append((node.lineno, "passes the ambient scoring window %r as `rpy`"
+                        % rpy_val.id))
+        #  the ambient `nq` smuggled in anywhere inside the call expression -- including inside
+        #  a nested call, which is where a substring scan and a comma count both go blind
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name) and sub.id in _AMBIENT_NQ_NAMES:
+                bad.append((node.lineno, "mentions the ambient scoring window %r inside the "
+                                         "call" % sub.id))
+                break
+    return bad
+
+
+#  THE TWO PRODUCTION CALL SITES.  Paths only -- the argument list is no longer part of the
+#  inventory, because the inventory's job is "which files call this", not "with what text".
 EPS_MEAN_CALL_SITES = [
-    ("postBoRank.py", "sm.eps_to_eps_mean(tempcdx, rpy=rpy)"),
-    (os.path.join("baseline_tools", "stage2_pit.py"),
-     "sm.eps_to_eps_mean(tempcdx, rpy=_rpy)"),
+    "postBoRank.py",
+    os.path.join("baseline_tools", "stage2_pit.py"),
 ]
 
 
-@pytest.mark.parametrize("path,needle", EPS_MEAN_CALL_SITES)
-def test_every_caller_passes_rpy(path, needle):
+@pytest.mark.parametrize("path", EPS_MEAN_CALL_SITES)
+def test_every_caller_passes_rpy(path):
     """Two call sites (live + the offline PIT reproduction).  A caller omitting `rpy` gets a
     28-row baseline for a semi-annual filer = 14 calendar years against a quarterly peer's 7,
-    re-introducing the 2x-span divergence in the other direction."""
+    re-introducing the 2x-span divergence in the other direction.
+
+    CANNOT DETECT: a caller that passes an `rpy` computed WRONGLY (e.g. a hard-coded 4 for a
+    semi-annual filer).  The AST can see that `rpy=` is present and is not the ambient `nq`; it
+    cannot see whether the value is right.  `test_semiannual_baseline_spans_the_same_years`
+    covers the behaviour.
+    """
     src = open(os.path.join(_REPO, path), encoding="utf-8").read()
-    assert needle in src, "%s does not pass rpy to eps_to_eps_mean" % path
+    calls = _eps_mean_calls(src, path)
+    assert calls, "%s no longer calls eps_to_eps_mean at all" % path
+    bad = _eps_call_violations(src, path)
+    assert not bad, "%s: %s" % (path, "; ".join("line %d %s" % b for b in bad))
 
 
-def test_the_call_site_inventory_is_COMPLETE():
-    """The partial-sweep guard: the worst bug in this project's history was a fix applied to
-    two of three call sites.  Enumerate every `eps_to_eps_mean(` call in the repo and assert it
-    is either in the inventory above or an explicitly-known non-production site."""
+#  ---- FILES THAT CALL THIS METRIC AND ARE NOT THE TWO PRODUCTION SITES -----------------
+#  SPLIT INTO TWO KINDS (2026-09-07), and the split is the point.  This was ONE
+#  `ALLOWED_ELSEWHERE` set whose every entry carried a prose note saying "CLEARED by audit: its
+#  call passes `rpy=` and does not pass `nq`" -- a claim NOTHING RE-CHECKED.  An exemption
+#  granted by audit and then trusted forever is how a swept file drifts back out of compliance
+#  silently, which is the same partial-sweep defect class this whole section exists for.  So the
+#  audited files are now CHECKED against the same AST property as production, and only the
+#  genuinely-uncheckable ones are exempt from it.
+#
+#  AUDITED: not production, but the calls are ASSERTED correct below, every run.
+EPS_MEAN_AUDITED_ELSEWHERE = {
+    #  MD's Part 5 defect-verification harness (read-only, no network).  Its `rpy` comes from
+    #  `rp.rows_per_year(fmap, t)`, the same source production uses.  Cleared by audit
+    #  2026-08-01; now cleared by assertion.
+    os.path.join("baseline_tools", "verify_part5_defects.py"),
+    #  Per-exchange completeness analysis (read-only, no network).  A DELIBERATE asymmetry
+    #  rather than an accident: the calls around it DO forward `nq` where the signature takes
+    #  one (`sm.tbv_p_ratio(tempcdx, nq, rpy=_rpy)`), and eps_to_eps_mean alone is given only
+    #  `rpy`.  Cleared by audit 2026-08-03; now cleared by assertion.
+    os.path.join("baseline_tools", "per_exchange_completeness.py"),
+    #  The NaN-policy pins (2026-08-05).
+    "test_nan_policy.py",
+    #  The Q-97 NaN-reason pins (2026-09-07).  Every call passes `rpy=` and none passes `nq`;
+    #  most also pass the `reason=` out-parameter, which is what broke the LITERAL form of these
+    #  guards and is none of their business.
+    "test_eps_mean_reason.py",
+}
+
+#  UNCHECKABLE: the property cannot be evaluated at the call node, for a stated structural
+#  reason.  These four are exempt from the property check and covered only by the inventory.
+EPS_MEAN_PROPERTY_UNCHECKABLE = {
+    #  the definition -- it contains the name, not a call to it
+    "stage2_metrics.py": "the function definition; no call node",
+    #  the opt-in short-history guard wrapper: forwards *args/**kwargs untouched, so `rpy` is
+    #  not visible at this call site and is the CALLER's responsibility
+    os.path.join("baseline_tools", "skill_baseline.py"):
+        "*args/**kwargs forwarder; rpy is bound at ITS callers",
+    #  its own unit test, which calls that wrapper deliberately and without rpy
+    os.path.join("baseline_tools", "test_skill_baseline.py"):
+        "exercises the forwarder, deliberately without rpy",
+    #  this file: `_uncapped` DELIBERATELY passes `nq` to reference the pre-fix behaviour, which
+    #  is the one legitimate `nq=` in the tree and would fail the property by design
+    os.path.join("baseline_tools", "test_eps_mean_window.py"):
+        "`_uncapped` passes nq on purpose, to model the uncapped baseline",
+}
+
+
+def _eps_mean_files():
+    """Every .py file in the repo containing an `eps_to_eps_mean(` call, as repo-relative
+    paths.  Kept as a regex pre-filter (cheap) plus an AST confirmation (exact)."""
     import re
-    ALLOWED_ELSEWHERE = {
-        # the opt-in short-history guard wrapper: forwards *args/**kwargs untouched
-        os.path.join("baseline_tools", "skill_baseline.py"),
-        # its own unit test, which calls the wrapper deliberately
-        os.path.join("baseline_tools", "test_skill_baseline.py"),
-        # this file
-        os.path.join("baseline_tools", "test_eps_mean_window.py"),
-        # the definition
-        "stage2_metrics.py",
-        # MD's Part 5 defect-verification harness (read-only, no network).  CLEARED by audit
-        # 2026-08-01: its single call is `sm.eps_to_eps_mean(tc, rpy=rpy)` -- it passes `rpy=`
-        # and does NOT pass the ambient scoring `nq`, so it inherits the 28-quarter
-        # EPS_MEAN_BASE_NQ cap exactly as the two production sites do.  Its `rpy` comes from
-        # `rp.rows_per_year(fmap, t)`, the same source production uses, so a semi-annual filer
-        # gets the same 14-row window there as in the live scorer.  Exempt because the call is
-        # CORRECT, not because the file is out of scope -- this guard firing on it was the
-        # guard working.
-        os.path.join("baseline_tools", "verify_part5_defects.py"),
-        # Per-exchange completeness analysis (dispatched alongside the universe/EURONEXT
-        # work; read-only, no network).  CLEARED by audit 2026-08-03: its single call is
-        # `sm.eps_to_eps_mean(tempcdx, rpy=_rpy)` at per_exchange_completeness.py:249 --
-        # it passes `rpy=` and does NOT pass the ambient scoring `nq`, so it inherits the
-        # 28-quarter EPS_MEAN_BASE_NQ cap exactly as the two production sites do.  Note
-        # this is a DELIBERATE asymmetry in that file rather than an accident: the calls
-        # around it DO forward `nq` where the signature takes one (`sm.tbv_p_ratio(tempcdx,
-        # nq, rpy=_rpy)` at :246), and eps_to_eps_mean alone is given only `rpy`.  Its
-        # `_rpy` comes from `rp.rows_per_year(freq_map, ticker)` (:230), the same source
-        # production uses, so a semi-annual filer gets the same 14-row window as in the
-        # live scorer.  Exempt because the call is CORRECT, not because the file is out of
-        # scope -- this guard firing on it was the guard working.
-        os.path.join("baseline_tools", "per_exchange_completeness.py"),
-        # The NaN-policy pins (2026-08-05).  Every `eps_to_eps_mean` call in that file is
-        # `sm.eps_to_eps_mean(<frame>, rpy=4)`, inside
-        # test_EPStoEPSmean_is_REFUSED_and_the_reason_is_that_the_limit_is_the_metric_MAXIMUM --
-        # they pass `rpy=` and do NOT pass the ambient scoring `nq`, so they inherit the
-        # 28-quarter EPS_MEAN_BASE_NQ cap exactly as the two production sites do.  Exempt because
-        # the calls are CORRECT; the guard firing on a new file was the guard working.
-        "test_nan_policy.py",
-    }
-    expected = {p for p, _n in EPS_MEAN_CALL_SITES} | ALLOWED_ELSEWHERE
-    found = set()
+    out = set()
     for root, dirs, files in os.walk(_REPO):
         dirs[:] = [d for d in dirs if d not in ("__pycache__", ".git")]
         for fn in files:
@@ -394,26 +484,98 @@ def test_the_call_site_inventory_is_COMPLETE():
             except (OSError, UnicodeDecodeError):
                 continue
             if re.search(r"eps_to_eps_mean\s*\(", src):
-                found.add(rel)
-    unknown = found - expected
-    assert not unknown, ("NEW eps_to_eps_mean call site(s) not in the inventory -- verify each "
-                         "passes rpy and does NOT pass the ambient scoring `nq`: %s"
-                         % sorted(unknown))
+                out.add(rel)
+    return out
+
+
+def test_the_call_site_inventory_is_COMPLETE():
+    """The partial-sweep guard: the worst bug in this project's history was a fix applied to
+    two of three call sites.  Enumerate every `eps_to_eps_mean(` call in the repo and assert it
+    is either a known production site, an AUDITED site, or a structurally-uncheckable one.
+
+    A NEW file still fails here on purpose -- being noticed is the guard -- and the failure
+    message says what to verify before adding it.
+
+    CANNOT DETECT: a call site outside this repo tree, or one built by `getattr`/`eval`.
+    """
+    expected = (set(EPS_MEAN_CALL_SITES) | EPS_MEAN_AUDITED_ELSEWHERE
+                | set(EPS_MEAN_PROPERTY_UNCHECKABLE))
+    unknown = _eps_mean_files() - expected
+    assert not unknown, (
+        "NEW eps_to_eps_mean call site(s) not in the inventory: %s\n"
+        "Verify each passes `rpy=` and does NOT pass the ambient scoring `nq`, then add it to "
+        "EPS_MEAN_AUDITED_ELSEWHERE (it will then be CHECKED, not merely exempted) -- or to "
+        "EPS_MEAN_PROPERTY_UNCHECKABLE with the structural reason the property cannot be "
+        "evaluated there." % sorted(unknown))
+
+
+def test_every_AUDITED_call_site_still_SATISFIES_what_the_audit_cleared_it_for():
+    """*** THE HOLE THIS CLOSES: an exemption granted by audit and then trusted forever. ***
+
+    Four non-production files call this metric and were exempted with prose saying their calls
+    pass `rpy=` and do not pass `nq`.  Nothing re-checked that.  A later edit to any of them --
+    adding the ambient `nq`, dropping `rpy` -- would have been invisible, while the comment
+    beside the exemption went on asserting the opposite.  Now the claim is an assertion.
+
+    THIS IS STRICTLY STRONGER THAN THE PREVIOUS BEHAVIOUR and is why the literal-string repair
+    is not a weakening: the old guards checked one property on two files by substring; these
+    check two properties on six files by AST.
+
+    CANNOT DETECT: whether the `rpy` VALUE is correct in those files -- same limit as the
+    production guard.
+    """
+    for path in sorted(EPS_MEAN_AUDITED_ELSEWHERE):
+        full = os.path.join(_REPO, path)
+        assert os.path.exists(full), (
+            "%s is in EPS_MEAN_AUDITED_ELSEWHERE but does not exist -- remove the entry rather "
+            "than leaving a dead exemption" % path)
+        src = open(full, encoding="utf-8").read()
+        calls = _eps_mean_calls(src, path)
+        assert calls, (
+            "%s is in EPS_MEAN_AUDITED_ELSEWHERE but no longer calls eps_to_eps_mean -- remove "
+            "the entry" % path)
+        bad = _eps_call_violations(src, path)
+        assert not bad, (
+            "%s was exempted on the ground that its calls pass `rpy=` and do not pass the "
+            "ambient `nq`. That is no longer true: %s"
+            % (path, "; ".join("line %d %s" % b for b in bad)))
+
+
+def test_the_UNCHECKABLE_exemptions_each_carry_a_STRUCTURAL_reason():
+    """An exemption with no stated reason is indistinguishable from an oversight, and this set
+    is the one place the property check can be silently switched off for a file.
+
+    Also asserts the two sets are DISJOINT: a file in both would be checked and exempted at
+    once, and which one won would depend on set-iteration order.
+    """
+    for path, why in EPS_MEAN_PROPERTY_UNCHECKABLE.items():
+        assert os.path.exists(os.path.join(_REPO, path)), path
+        assert why and len(why) > 20, (
+            "%s is exempt from the property check with no real reason given: %r" % (path, why))
+    assert not (EPS_MEAN_AUDITED_ELSEWHERE & set(EPS_MEAN_PROPERTY_UNCHECKABLE))
+    assert not (set(EPS_MEAN_CALL_SITES) & set(EPS_MEAN_PROPERTY_UNCHECKABLE))
+    assert not (set(EPS_MEAN_CALL_SITES) & EPS_MEAN_AUDITED_ELSEWHERE)
 
 
 def test_no_caller_passes_the_ambient_scoring_nq_as_the_baseline():
     """The specific trap this metric's signature creates.  Both call sites sit in a function
     whose local `nq` is the 16-row RATIO window; passing it here would shrink the
-    business-cycle baseline to 4 years and silently change the metric.  `nq` must come from
-    EPS_MEAN_BASE_NQ, i.e. the call must not pass nq at all."""
-    import re
-    for path, _needle in EPS_MEAN_CALL_SITES:
+    business-cycle baseline to 4 years and silently change the metric.  The baseline must come
+    from EPS_MEAN_BASE_NQ, i.e. the call must not pass `nq` at all -- positionally, by keyword,
+    as `rpy=nq`, or nested inside another argument.
+
+    THE OLD FORM OF THIS TEST -- a `"nq" not in args` substring scan plus
+    `args.count(",") <= 1` -- was doing two jobs badly.  The substring half also matched the
+    innocent `rpy=_rpy` (no) and would have matched a variable merely CONTAINING those letters;
+    the comma half encoded "one keyword only", which is not a property of anything and broke on
+    the first unrelated kwarg.  Both are replaced by the AST check, which is narrower AND
+    catches the nested case neither could see.
+    """
+    for path in EPS_MEAN_CALL_SITES:
         src = open(os.path.join(_REPO, path), encoding="utf-8").read()
-        for m in re.finditer(r"eps_to_eps_mean\s*\(([^)]*)\)", src):
-            args = m.group(1)
-            assert "nq" not in args, "%s passes nq to eps_to_eps_mean: %r" % (path, args)
-            # and no bare second positional argument either
-            assert args.count(",") <= 1 and "rpy=" in args, (path, args)
+        bad = [b for b in _eps_call_violations(src, path)
+               if "nq" in b[1] or "POSITIONAL" in b[1] or "ambient" in b[1]]
+        assert not bad, "%s: %s" % (path, "; ".join("line %d %s" % b for b in bad))
 
 
 # --------------------------------------------------------------------------- #
