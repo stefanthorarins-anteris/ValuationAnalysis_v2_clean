@@ -25,6 +25,39 @@ import universes as un
 import utils
 import verify_test_universe as vtu
 
+# --------------------------------------------------------------------------------- #
+#  EVERY TEST IN THIS FILE GETS ITS OWN EVIDENCE DIRECTORY (2026-09-07)               #
+# --------------------------------------------------------------------------------- #
+#  WHAT THIS FIXES, AND IT IS NOT A NEW BUG -- IT IS AN OLD ONE BECOMING VISIBLE.
+#  `transfer_utils.EVIDENCE_DIR` stopped following the CWD on 2026-08-31 (register Q-29), so
+#  `monkeypatch.chdir(tmp_path)` -- which is how ~30 tests in this file isolate themselves --
+#  has not isolated an EVIDENCE WRITER since.  `gdg.get_tickers` prunes delisted names and
+#  writes `DelistedPrune_<today>.csv`; `co.partition_universe(dedup=True)` writes
+#  `DedupSurvivorReport_<today>.csv`.  Both landed on the REPO ROOT, on tracked files.
+#
+#  `conftest` RULE E refused every one of those writes and they were therefore harmless --
+#  AND NOBODY EVER SAW A REFUSAL, because `RepoWriteBlocked` subclassed `RuntimeError` and
+#  both writers wrap in `except Exception`.  21 tests in this file were tripping the guard on
+#  every run and the file was green.  The class became a `BaseException` on 2026-09-07
+#  (reviewer S2-3), which is what surfaced them.
+#
+#  ONE AUTOUSE FIXTURE, NOT 21 EDITS.  The alternative is pasting the same two lines into
+#  every test that happens to reach a writer, which is a list that has to be maintained by
+#  whoever adds the next one -- the maintained-list failure mode this repo logs repeatedly.
+#  Aiming the constant at a PER-TEST `tmp_path` makes the trap structurally unreachable from
+#  this file.  The one test that already did this by hand (`_resolve_with_delisted`) sets it
+#  again afterwards; a later `monkeypatch.setattr` simply wins, so it is unaffected.
+#
+#  WHAT IT DELIBERATELY DOES NOT DO: it does not disarm the guard, and it is not global.
+#  Tests that must see the REAL repo-root evidence path -- `test_repo_write_guard`'s two
+#  "REAL writer" cases -- live in another file and are untouched.  Nothing here asserts on
+#  `EVIDENCE_DIR` itself (checked: the only mention in this file is the hand-patch above).
+@pytest.fixture(autouse=True)
+def _isolate_evidence_dir(tmp_path, monkeypatch):
+    import transfer_utils as _tu_iso
+    monkeypatch.setattr(_tu_iso, 'EVIDENCE_DIR', str(tmp_path))
+
+
 
 # --------------------------------------------------------------------------- #
 #  REGISTRY INTEGRITY                                                          #

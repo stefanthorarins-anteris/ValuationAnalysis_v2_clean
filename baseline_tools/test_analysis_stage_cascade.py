@@ -39,6 +39,20 @@ for _p in (_REPO, _HERE):
         sys.path.insert(0, _p)
 
 import carveOut as co
+import transfer_utils as _tu_iso
+
+
+#  EVERY TEST IN THIS FILE GETS ITS OWN EVIDENCE DIRECTORY (2026-09-07), for the reason
+#  spelled out at the head of `test_universes.py`: `transfer_utils.EVIDENCE_DIR` stopped
+#  following the CWD on 2026-08-31 (register Q-29), so `monkeypatch.chdir(tmp_path)` does
+#  not isolate an EVIDENCE WRITER -- and `carve_general_universe` is one
+#  (`partition_universe` writes the dedup and currency-floor evidence).  The refusal was
+#  invisible until `RepoWriteBlocked` became a `BaseException` on 2026-09-07 (reviewer
+#  S2-3); before that `carveOut`'s `except Exception` turned it into one WARNING line and
+#  this file was green while tripping the guard.
+@pytest.fixture(autouse=True)
+def _isolate_evidence_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(_tu_iso, 'EVIDENCE_DIR', str(tmp_path))
 
 
 def _suite_tree():
