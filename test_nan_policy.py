@@ -199,7 +199,16 @@ def test_the_STRUCTURAL_LAG_comes_off_the_coverage_denominator():
     28 `freeCashFlowPerShareGrowth` sources."""
     assert sm.structural_lag('revenueGrowth', 4) == 4
     assert sm.structural_lag('revenueGrowth', 2) == 2, 'the lag is rpy, never a hard-coded 4'
-    assert sm.structural_lag('freeCashFlowPerShareGrowth', 4) == 4
+    #  `freeCashFlowPerShareGrowth` USED TO BE IN THIS LIST at a lag of `rpy`, and is now 0
+    #  (2026-10-05).  It stopped being a pct_change series: it is a compound rate between two
+    #  trailing-year endpoints, and the series it hands the seam is the per-row FCF-per-share
+    #  LEVEL series, whose oldest row is perfectly computable.  Keeping the lag would subtract
+    #  rows from the coverage DENOMINATOR that are not structurally absent, i.e. forgive up to
+    #  `rpy` genuine vendor gaps on a short panel -- the mirror image of the defect this
+    #  correction exists for.  Asserted rather than deleted so the next edit to the registry
+    #  row has to come back through here.
+    assert sm.structural_lag('freeCashFlowPerShareGrowth', 4) == 0
+    assert sm.structural_lag('freeCashFlowPerShareGrowth', 2) == 0
     assert sm.structural_lag('priceGrowth', 4) == 1
     assert sm.structural_lag('RoA', 4) == 0
     #  8-row panel, YoY: 4 computable + the 4 structural NaNs -> coverage 4/4, NOT 4/8

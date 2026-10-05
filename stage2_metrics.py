@@ -134,8 +134,17 @@ STAGE2_METRIC_SPEC = {
     # ---- postNewRankingDict ---------------------------------------------------------
     'freeCashFlowYield':    (WINDOW_SCORING, FREQ_PER_QUARTER,
                              'FCF (flow) / marketCap (stock)'),
-    'freeCashFlowPerShareGrowth': (WINDOW_SCORING, FREQ_YOY_WINDOW,
-                             'pct_change(-rpy) is one YEAR for either frequency'),
+    #  CHANGED 2026-10-05 FROM FREQ_YOY_WINDOW, and the change is load-bearing rather than
+    #  cosmetic: this metric is no longer a pct_change series but a COMPOUND RATE between two
+    #  trailing-year endpoints, and the series handed to the seam is the per-row
+    #  FCF-per-share LEVEL series.  A level series has no arithmetic lag at its old end, so
+    #  `structural_lag` must be 0 here -- see the function's own "THE ONE REGISTRY CHANGE
+    #  THIS FORCES" note for what that forgives if left at `rpy`.
+    'freeCashFlowPerShareGrowth': (WINDOW_SCORING, FREQ_SCALE_FREE,
+                             'a ratio of two trailing-YEAR FCF-per-share sums (flow/flow, '
+                             'both already annual) raised to 1/years -- the scale cancels '
+                             'and the ANNUALISATION carries the frequency, because `years` '
+                             'is derived from the row count and rpy'),
     'tbVpRatio':            (WINDOW_SCORING, FREQ_SCALE_FREE, 'stock / stock'),
     'priceGrowth':          (WINDOW_SCORING, FREQ_PERIOD_SPAN,
                              'a semi-annual period IS a 6-month move -- a LEVEL difference '
@@ -705,20 +714,132 @@ def free_cash_flow_yield(tempfcf, tempmcap, nq, rpy=rp.DEFAULT_ROWS_PER_YEAR,
 
 def free_cash_flow_per_share_growth(tempfcf, tempshares, nq,
                                     rpy=rp.DEFAULT_ROWS_PER_YEAR, tempcdx=None):
-    """YoY growth of FCF-per-share over `rpy` rows, head(nq) mean
+    """COMPOUND ANNUAL growth of TRAILING-YEAR FCF-per-share across the scoring window
     (call site: postBoRank._compute_ticker_metrics).
 
-    `rpy` rows back is one YEAR for either frequency; the hard-coded 4 was two years for
-    a semi-annual filer.  `tempcdx` -- see free_cash_flow_yield.
+        (FCFps_ttm_newest / FCFps_ttm_oldest) ** (1 / years),  years = (rows - rpy) / rpy
 
-    THE STRUCTURAL LAG MATTERS MOST HERE.  `pct_change(-rpy)` leaves the oldest `rpy` rows NaN
-    by arithmetic, and `structural_lag` takes them out of the coverage denominator so a short
-    panel is not failed for a gap it cannot have.  MEASURED: coverage < 0.50 on 143 sources
-    (1.85%) [universe] / 0 [pool] with the correction, 171 without it."""
-    fcfps = tempfcf / tempshares
-    return _reduce(fcfps.pct_change(-int(rpy), fill_method=None),
-                   'freeCashFlowPerShareGrowth', rp.scale_window(nq, rpy), rpy,
-                   tempcdx=tempcdx, scoring_nq=nq)
+    minus 1, where each endpoint is the SUM of `rpy` consecutive per-share cells -- the newest
+    full year, `.iloc[0:rpy]`, against the oldest full year inside the window.  REFUSED (NaN)
+    when either trailing year is incomplete, non-finite, or NOT STRICTLY POSITIVE.
+
+    WHAT THIS REPLACES, AND WHY A MEAN OF RATIOS WAS NOT A GROWTH RATE.  Until 2026-10-05 this
+    was `(fcf/shares).pct_change(-rpy)` reduced by a mean over the 16 window cells.  Each cell
+    divides by the value `rpy` rows back, and that base is a SINGLE QUARTER'S free cash flow --
+    a quantity that is routinely negative and routinely near zero for companies with no
+    cash-flow problem at all.  Two consequences, and the first is worse than the second:
+
+      * A NEGATIVE BASE INVERTS THE SIGN.  FCF/share improving from -2 to -1 reads as -50%.
+        MEASURED on the 2026-10-05 general pool (100 names): 63 names carry at least one
+        non-positive base inside the scored window.  `BOSS.DE` scored -7.82 -- the THIRD most
+        negative value of the 97 computed, i.e. close to the largest penalty this metric can
+        award -- while its trailing-year FCF/share had in fact gone from EUR 0.21 to EUR 8.95
+        (EUR 14.8m to EUR 618.8m of free cash flow).  The metric was reporting the opposite
+        of the company.
+      * A NEAR-ZERO BASE MAKES THE MAGNITUDE ARBITRARY, AND THE BASE DOES NOT HAVE TO BE
+        NEGATIVE FOR THAT.  `META`'s 2022-07-01 quarter was +0.118 per share; the cell that
+        divided by it read +44.7, and the mean of sixteen cells came out at +2.864 -- "FCF per
+        share grew 286% a year", against a true compound rate of +20.5%.  META sat at rank 14
+        on the 2026-10-05 panel and ranks 23 on the honest number.  THIS IS WHY REFUSING ONLY
+        THE NON-POSITIVE BASES IS NOT THE FIX: it does not touch META at all, and it removes
+        the sign-flipped cells that were partially CANCELLING the inflated ones, which
+        measurably made the worst readings WORSE (216050.KQ +79.2 -> +116.9).  The estimator
+        had to go, not its worst cells.
+
+    The two quantities are not a clean and a noisy version of one another.  On the 87 names of
+    the 2026-10-05 pool where both are defined, Spearman rho = -0.14 (08-29: -0.02, 08-11:
+    +0.17) and 34 names change SIGN.  Restricted to the 35 names with no non-positive base at
+    all, rho = +0.415.  So the old column was substantially uninformative about the thing it
+    was named for, and the w = 0.0818 fitted against it is a weight INHERITED by a different
+    quantity -- the same caveat `income_quality_accruals` carries, and recorded for the same
+    reason.  Re-fitting is a separate, unauthorised exercise.
+
+    WHY A TRAILING YEAR AT EACH END RATHER THAN TWO SINGLE ROWS (the `nav_per_share_growth`
+    shape).  BVPS is a point-in-time STOCK, so one row of it is a complete reading.  FCF is a
+    FLOW and a seasonal one: a single quarter at either end would put the whole metric at the
+    mercy of one quarter's working-capital swing, which is precisely the sensitivity that sank
+    the old form.  Summing `rpy` rows is `altman_z`'s trailing-full-year idiom and carries its
+    rule too -- an INCOMPLETE year is NaN, never a silently part-year sum, because a
+    3-of-4-quarter numerator over a 4-quarter denominator understates growth by an arithmetic
+    artifact rather than reporting one.
+
+    BOTH LEGS MUST BE POSITIVE, AND A REFUSED NAME IS REFUSED, NOT CORRECTED.  A fractional
+    power of a negative ratio is undefined, and a ratio of two negatives is a number whose
+    sign says nothing about the direction of travel.  For a cash-BURNING company there is no
+    growth rate to state, so this metric abstains and the absence flows to the ordinary
+    Stage-2 coverage policy (column median, i.e. neutral -- `freeCashFlowPerShareGrowth` is
+    not in `postBoRank.ADVERSE_ABSENCE_MULTIPLIER`).  That is not a hole in the vector: the
+    LEVEL question for those names is carried by `freeCashFlowYield` (w = 0.0617), which is
+    defined, negative, and scoring them on it.  MEASURED: 10 of 100 names refused on
+    2026-10-05, 10 on 08-29, 11 on 08-11.
+
+    A NEAR-ZERO POSITIVE BASE YEAR STILL STRETCHES THE RATIO, and no floor is applied against
+    it -- measured, not assumed.  An `EPS_MEAN_FLOOR_FRAC`-style floor at 1% of the base
+    year's own sum of |FCF/share| binds on NOBODY across all three panels (latent machinery),
+    and at 10% it binds on 2 names per panel including `BOSS.DE`, whose +247%/yr IS a true
+    reading of a EUR 15m -> EUR 619m trailing-year move.  The residual tail is real and
+    bounded: max |value| falls 79.18 -> 5.46 (08-29: 8.20 -> 2.75, 08-11: 40.12 -> 2.67), and
+    the squash caps any one name's contribution at |w| * k whatever the raw value.
+
+    THE SEAM IS KEPT, by the idiom this module already uses for an endpoint pair (see
+    `nav_per_share_growth` and `eps_to_eps_mean`): `_reduce` is called on the per-row
+    FCF-per-share LEVEL series for its POLICY VERDICT ONLY -- coverage, interior gappiness and
+    the name-level calendar test -- and its value (a mean) is discarded.  `window_verdict` is
+    untouched and no other metric's treatment changes.
+
+    THE ONE REGISTRY CHANGE THIS FORCES, stated because it is a real behaviour change and not
+    bookkeeping: the declaration moves from FREQ_YOY_WINDOW to FREQ_SCALE_FREE.  The gated
+    series is now a LEVEL series, which has no arithmetic lag at its old end, so
+    `structural_lag` for this key must be 0 rather than `rpy` -- subtracting a lag that does
+    not exist would forgive up to `rpy` genuinely missing rows in the coverage denominator of
+    a short panel.  `flow_factor` returns 1.0 for both treatments, so nothing else moves, and
+    the change is scoped to this key because `structural_lag` reads the registry per key.
+    MEASURED side effect: `DLB` becomes computable on all three panels.  Under the old form a
+    SINGLE vendor gap at row 11 punched TWO holes in the derived series -- the cell itself,
+    and the cell `rpy` rows newer that used it as a base -- which tripped the >= 2
+    interior-runs rule; the level series has the one hole the panel actually has.  On
+    2026-10-05 that also takes DLB's imputed weight below `IMPUTED_EXCLUDE_AT`, so it
+    re-enters the ranked output.
+
+    Both legs are per-share trailing-YEAR flows, so the ratio is dimensionless and
+    currency-invariant, and the ANNUALISATION carries the frequency: `years` is derived from
+    the row count and `rpy`, so a 16-row quarterly window and an 8-row semi-annual one are
+    both the same three years.  `tempcdx` -- see free_cash_flow_yield.
+    """
+    try:
+        fcfps = (pd.to_numeric(pd.Series(tempfcf).reset_index(drop=True), errors='coerce')
+                 / pd.to_numeric(pd.Series(tempshares).reset_index(drop=True),
+                                 errors='coerce'))
+        fcfps = fcfps.replace([np.inf, -np.inf], np.nan)
+        w = rp.scale_window(nq, rpy)
+        #  POLICY GATE, value discarded -- see "THE SEAM IS KEPT" above.
+        _gate = _reduce(fcfps, 'freeCashFlowPerShareGrowth', w, rpy,
+                        tempcdx=tempcdx, scoring_nq=nq)
+        if pd.isna(_gate):
+            return np.nan
+        if w and len(fcfps) > w:
+            fcfps = fcfps.head(w)
+        rows = len(fcfps)
+        n = int(rpy)
+        if n < 1 or rows < 2 * n:
+            #  the two trailing years would overlap (or there is no window at all), so there
+            #  is no span to annualise over
+            return np.nan
+        newest = fcfps.iloc[0:n]
+        oldest = fcfps.iloc[rows - n:rows]
+        if newest.isna().any() or oldest.isna().any():
+            #  an INCOMPLETE year is refused, never summed short -- altman_z's rule
+            return np.nan
+        ttm_new = _finite(newest.sum())
+        ttm_old = _finite(oldest.sum())
+        if ttm_new is None or ttm_old is None or ttm_new <= 0 or ttm_old <= 0:
+            return np.nan
+        years = (rows - n) / float(rpy)
+        if years <= 0:
+            return np.nan
+        return (ttm_new / ttm_old) ** (1.0 / years) - 1.0
+    except Exception:
+        return np.nan
 
 
 def interest_coverage(tempcdx, nq, rpy=rp.DEFAULT_ROWS_PER_YEAR):

@@ -508,7 +508,11 @@ METRIC_BASIS = {
     'freeCashFlowYield': 'per-quarter-equivalent (x per_quarter_factor)',
     'Altman-Z': 'x3/x5 trailing FULL-YEAR sums; x1/x2/x4 point-in-time stocks',
     'revenueGrowth': 'annual YoY (rpy rows back)',
-    'freeCashFlowPerShareGrowth': 'annual YoY (rpy rows back)',
+    'freeCashFlowPerShareGrowth': 'COMPOUND ANNUAL rate between two trailing-YEAR '
+                                  'FCF-per-share sums (newest full year vs the oldest one '
+                                  'in the window); both legs required POSITIVE, else '
+                                  'refused -- NOT a mean of per-quarter YoY ratios, which '
+                                  'is what this said until 2026-10-05',
     'Piotroski': 'count 0-9 (unitless)',
     'shareCountChange': 'annual YoY fractional change in share count (unitless); '
                         'POSITIVE = dilution, and the weight is NEGATIVE',
