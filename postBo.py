@@ -651,7 +651,8 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
     #  SHIP THE BUCKET AS EVIDENCE, at the repo ROOT (CEO, 2026-08-10 -- the root-level
     #  artifacts travel, `output/` demonstrably did not on the 2026-08-10 run).  Written
     #  BEFORE Stage-2 rather than after, so the record of what the bucket charged survives
-    #  even if the scoring stage later fails.
+    #  even if the scoring stage later fails.  REWRITTEN after the last Stage-2 pool (end of
+    #  this function) so the shipped file also carries the imputation-ladder charges.
     _pen_csv = ap.write_evidence_csv(penalty_book)
     print('AD-HOC PENALTY BUCKET: %d contribution(s) across %d name(s); evidence -> %s'
           % (len(penalty_book), len(penalty_book.sources), _pen_csv or '<not written>'),
@@ -805,6 +806,16 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
     else:
         resdic['carveout_sidelists'] = {}
         resdic['carve_full_membership'] = None
+
+    #  THE BUCKET AGAIN, NOW COMPLETE: every pool's Stage-2 imputation-ladder charge has been
+    #  added to the book, so rewrite the evidence CSV (whole file, not an append) and the
+    #  resdic copy, which was taken before the cohort pools ran.
+    resdic['adhoc_penalty'] = penalty_book.itemised()
+    _pen_csv = ap.write_evidence_csv(penalty_book)
+    print('AD-HOC PENALTY BUCKET (after Stage-2, incl. imputation ladder): %d contribution(s) '
+          'across %d name(s); evidence -> %s'
+          % (len(penalty_book), len(penalty_book.sources), _pen_csv or '<not written>'),
+          flush=True)
 
     return resdic
 
@@ -1390,6 +1401,10 @@ def writeResWrapper(resdic):
             _prov['universe_symbols'] = list(resdic['universe_symbols'])
         _prov.update({'run_date': fidag, 'datasource': datasource,
                       'tickerfilter_flag': tickerfilter,
+                      #  WHICH PANEL WAS SCORED: its own fetch date, and the file on a replay
+                      #  (`-loadbometric`).  `panel_loaded_from` None = scored from this fetch.
+                      'panel_fetch_date': resdic.get('panel_fetch_date'),
+                      'panel_loaded_from': resdic.get('panel_loaded_from'),
                       #  WHICH VETO REGIME PRODUCED THESE FILES (CEO, 2026-08-07).  The
                       #  universe keys above say WHICH NAMES WENT IN; this says which of them
                       #  a gate then removed -- 58.4% of the general pool with the veto on.
@@ -3456,10 +3471,12 @@ def moatIdentifier(symblist, cdx_df, n=20, freq_map=None):
     #moatdf = pd.DataFrame(columns=['source','moatScore','FCFyield','GrossMargin','RevtoASS','RoE','RoA','ROIC','SGAtoGP','DeptoGP',
     #                               'InteresttoOI', 'NetMargin','CapExtoEarnings','TLtoEquity'])
     moatdf = pd.DataFrame(columns=['source','moatScore','FCFyield','GrossMargin','RevtoASS','RoE','RoA','ROIC','SGAtoGP','DeptoGP',
-                                   'NetMargin','CapExtoEarnings','TLtoEquity'])
+                                   'NetMargin','CapExtoEarnings','TLtoEquity','negativeEquity',
+                                   'negativeEquityNote','negativeEquityNewest'])
     nan_dict = {'source': np.nan,  'moatScore': np.nan, 'FCFyield': np.nan, 'GrossMargin': np.nan, 'RevtoASS': np.nan,
                 'RoE': np.nan, 'RoA': np.nan, 'ROIC': np.nan, 'SGAtoGP': np.nan, 'DeptoGP': np.nan,
-                'NetMargin': np.nan, 'CapExtoEarnings': np.nan, 'TLtoEquity': np.nan}
+                'NetMargin': np.nan, 'CapExtoEarnings': np.nan, 'TLtoEquity': np.nan,
+                'negativeEquity': np.nan, 'negativeEquityNote': '', 'negativeEquityNewest': np.nan}
     # Every criterion below is a head(n) mean over the name's own history, so `n` is
     # scaled per source to its rows-per-year: n=20 is 5 years of quarters but TEN years
     # of halves, which graded semi-annual filers on twice the history (row-based site
@@ -3572,7 +3589,22 @@ def moatIdentifier(symblist, cdx_df, n=20, freq_map=None):
             tempdf['FCFyield'] = (1/fcfyield_filter).head(n).mean()*af-0.1
             tempdf['GrossMargin'] = cdx_temp['grossProfitMargin'].head(n).mean()-0.3
             tempdf['RevtoASS'] = (cdx_temp['revenue']/cdx_temp['totalAssets']).head(n).mean()*af-0.75
-            tempdf['RoE'] = cdx_temp['returnOnEquity'].head(n).mean()*af-0.15
+            #  SOLVENCY GATE (2026-11-29): RoE and TL/Equity are undefined on equity <= 0 --
+            #  negative over negative passes the RoE bar and a negative TL/E passes the 0.8
+            #  bar.  Strict: one such row in the window FAILS the criterion (NaN > 0 is False).
+            _eq = pd.to_numeric(cdx_temp['totalStockholdersEquity'], errors='coerce').head(n)
+            _insolvent = bool((_eq <= 0).any())
+            #  Not criteria: what the deck's R4 states, as measured on this window.
+            tempdf['negativeEquity'] = _insolvent
+            tempdf['negativeEquityNewest'] = bool(len(_eq) and _eq.iloc[0] <= 0)
+            _neg_dates = cdx_temp['date'].head(n)[(_eq <= 0).values]
+            tempdf['negativeEquityNote'] = (
+                'equity <= 0 in %d of %d periods in the moat window (latest: %s)'
+                % (len(_neg_dates), int(_eq.notna().sum()),
+                   pd.Timestamp(_neg_dates.iloc[0]).strftime('%Y-%m-%d'))
+                if _insolvent else '')
+            tempdf['RoE'] = (np.nan if _insolvent
+                             else cdx_temp['returnOnEquity'].head(n).mean()*af-0.15)
             tempdf['RoA'] = cdx_temp['returnOnAssets'].head(n).mean()*af-0.1
             tempdf['ROIC'] = cdx_temp['returnOnCapitalEmployed'].head(n).mean()*af - 0.15
             #  Masked to NaN IN PLACE, not filtered out -- see the FCFyield note above.
@@ -3601,7 +3633,8 @@ def moatIdentifier(symblist, cdx_df, n=20, freq_map=None):
             _prof = _ni_ps > 0
             tempdf['CapExtoEarnings'] = (0.2 - (_cx_ps.abs() / _ni_ps.abs())
                                          .where(_prof).head(n).mean())
-            tempdf['TLtoEquity'] = 0.8 - (cdx_temp['totalLiabilities']/cdx_temp['totalStockholdersEquity']).head(n).mean()
+            tempdf['TLtoEquity'] = (np.nan if _insolvent else 0.8 - (
+                cdx_temp['totalLiabilities']/cdx_temp['totalStockholdersEquity']).head(n).mean())
             # Count ONLY the 11 criteria -- never moatScore itself, and never any column that
             # happens to be numeric.  NaN > 0 is False, so a non-computable criterion does not
             # pass (an unchanged property of the old code).

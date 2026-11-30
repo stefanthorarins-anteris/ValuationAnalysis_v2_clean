@@ -87,6 +87,7 @@ def get_fundamentals_fmp(Tickers_df, cdx_df, BoMetric_df, baseurl,
     # that never had the data, and the whole point of an ABSTENTION is that it is a different
     # statement from a low score.  Written to the run's evidence CSV below.
     sanity_refusals = []
+    quarter_collisions = []   # (ticker, rows re-snapped, rows dropped) -- resolve_quarter_collisions
     cntr = 0
     Tickers_df = Tickers_df.iloc[startindex: ,:]
     # BAR TOTAL, TAKEN FROM THE FRAME THE LOOP ACTUALLY ITERATES (2026-08-06).
@@ -149,6 +150,17 @@ def get_fundamentals_fmp(Tickers_df, cdx_df, BoMetric_df, baseurl,
                     tempfund[rp.FREQ_COLUMN].iloc[0]
                     if rp.FREQ_COLUMN in tempfund.columns else rp.UNKNOWN)
                 tempMetric_df = utils.setDatesToQuarterly(tempMetric_df)
+                #  Two fiscal quarters snapped onto one date (see resolve_quarter_collisions).
+                #  Same rows and dates on both frames, and the TTM fields re-derived if a row
+                #  went.  The sanitize_loaded_panel hook applies the same rule on a replay.
+                tempfund, _rs, _dr = resolve_quarter_collisions(tempfund)
+                if _rs or _dr:
+                    quarter_collisions.append((ticker, _rs, _dr))
+                    tempMetric_df = tempMetric_df.loc[tempfund.index].reset_index(drop=True)
+                    tempMetric_df['date'] = tempfund['date'].values
+                    tempfund = tempfund.reset_index(drop=True)
+                    if _dr:
+                        tempfund = stamp_graham_and_epsTTM(tempfund, _rpy_t)
                 if hcy == 1:
                     hasCurrentYear.append(ticker)
 
@@ -369,12 +381,18 @@ def get_fundamentals_fmp(Tickers_df, cdx_df, BoMetric_df, baseurl,
         print('WARNING: input-sanity summary skipped (%s: %s) -- the REFUSALS still applied; '
               'this run simply has no written record of them.' % (type(_e).__name__, _e),
               flush=True)
+    print('QUARTER COLLISIONS: %d ticker(s) had two fiscal quarters on one snapped date; '
+          '%d row(s) re-snapped to the nearest quarter, %d dropped (latest filing kept).'
+          % (len(quarter_collisions), sum(c[1] for c in quarter_collisions),
+             sum(c[2] for c in quarter_collisions)), flush=True)
     resfunddic = {'BoMetric_df':BoMetric_df,
                   'cdx_df': cdx_df, 'tickersfailed': tickersfailed, 'lenfail': lenfail, 'pricefail': pricefail,
                   'datefail': datefail, 'emptyfail': emptyfail, 'parsefail': parsefail,
                   'cind': cntr, 'hasCurrentYear': hasCurrentYear,
                   'freqConflicts': freq_conflicts, 'joinFallback': joinfallback,
-                  'inputSanityRefusals': _sanity_df}
+                  'inputSanityRefusals': _sanity_df,
+                  'quarterCollisions': quarter_collisions,
+                  'panel_fetch_date': datetime.today().strftime('%Y-%m-%d')}
     return resfunddic
 
 def _align_statements_by_date(bs, inc, cf, km, fr):
@@ -527,7 +545,7 @@ def fillPreReqdf(tempfund,preReq_dict,bs,inc,cf,km,fr,conflicts=None,fallbacks=N
     return tempfund, hcybool
 
 
-def build_bometric_rows(tempfund, tempMetric_df, rpy, dicts=None):
+def build_bometric_rows(tempfund, tempMetric_df, rpy, dicts=None, trim=True):
     """Build ONE source's Stage-1 BoMetric rows from its cdx-schema frame.
 
     THE `n` (fsMAnumber) PARAMETER IS GONE (CEO, 2026-08-14).  It was forwarded to
@@ -713,6 +731,8 @@ def build_bometric_rows(tempfund, tempMetric_df, rpy, dicts=None):
     # `rpy` of them, not a fixed 4 (a semi-annual filer would otherwise
     # lose two full years of history).  Row-based site NOT on the audit's
     # list -- found in the 2026-07-25 sweep.
+    if not trim:      # the replay hook, which decides the trim itself (sanitize_loaded_panel)
+        return tempMetric_df
     return tempMetric_df.drop(tempMetric_df.tail(rpy).index)
 
 
@@ -924,6 +944,290 @@ def restamp_derived_after_refusal(tempfund, source_col='source', date_col='date'
     extra = npol.record_derived_refusals(tempfund, _pre, DERIVED_FROM_REFUSABLE,
                                          source_col=source_col, date_col=date_col)
     return tempfund, extra
+
+
+def _nearest_quarter_start(period_end):
+    """Start of the calendar quarter whose END is nearest each period-end date.  A 52/53-week
+    quarter ending 2023-10-01 belongs to Jul-Sep (2023-07-01), not Oct-Dec."""
+    pe = pd.DatetimeIndex(pd.to_datetime(period_end, errors='coerce'))
+    q = pd.PeriodIndex(pe, freq='Q')
+    prev_end = (q - 1).to_timestamp(how='end').normalize()
+    cur_end = q.to_timestamp(how='end').normalize()
+    use_prev = np.asarray((pe - prev_end).days) < np.asarray((cur_end - pe).days)
+    return pd.DatetimeIndex(np.where(use_prev, (q - 1).to_timestamp(), q.to_timestamp()))
+
+
+def resolve_quarter_collisions(tempfund, date_col='date', pe_col='periodEndDate'):
+    """Make one source's snapped quarter dates unique.  Returns (frame, n_resnapped, n_dropped).
+
+    `utils.setDatesToQuarterly` FLOORS the period end, so a fiscal quarter ending a few days into
+    the next calendar quarter lands on the same date as the real next quarter and leaves a hole
+    before it (ENS: 2023-10-01 twice, 2023-04-01 missing).  These are two DIFFERENT quarters, so
+    dropping one is wrong: measured on the 2026-09-01 CUR6K panel (177 colliding sources), keep-
+    latest-filed raised the calendar-gap refusals from 30 to 46 while re-snapping cut them to 1.
+    RULE: only a source that collides is re-snapped, to the quarter whose end is nearest its
+    `periodEndDate` (non-colliding sources keep their dates); a collision that survives that is
+    collapsed to the row with the latest `fillingDate`, then `periodEndDate`, then frame order.
+    Kept rows keep their index and are re-ordered by the new date in the frame's own direction
+    (newest-first at fetch, ascending on a saved panel).  Idempotent: no collision, no change.
+    """
+    if tempfund is None or date_col not in tempfund.columns or len(tempfund) < 2:
+        return tempfund, 0, 0
+    if not pd.to_datetime(tempfund[date_col], errors='coerce').duplicated().any():
+        return tempfund, 0, 0
+    if pe_col not in tempfund.columns:      # nothing to re-snap from; dropping a twin is worse
+        return tempfund, 0, 0
+    out = tempfund.copy()
+    n_dropped = 0
+    #  1. A RESTATED duplicate (same period end, filed twice) keeps its latest filing first.
+    _pe = pd.to_datetime(out[pe_col], errors='coerce')
+    if (_pe.notna() & _pe.duplicated(keep=False)).any():
+        kept = pd.Series(True, index=out.index)
+        sub = out[_pe.notna()]
+        kept.loc[sub.index] = _latest_filing_mask(sub, _pe[_pe.notna()], pe_col)
+        kept = kept.values
+        n_dropped += int((~kept).sum())
+        out = out[kept]
+    old = pd.to_datetime(out[date_col], errors='coerce')
+    if not old.duplicated().any():
+        return out, 0, n_dropped
+    #  2. Re-date to the nearest quarter end, but never INVENT a collision (two rows sharing a
+    #  new date must already have shared their old one -- a mid-quarter filer can otherwise map
+    #  two real quarters onto one date): rows in an invented collision keep their old date,
+    #  until none is left.  Adopted only if it then REDUCES the collisions.
+    n_resnapped = 0
+    new = pd.Series(_nearest_quarter_start(out[pe_col]), index=out.index)
+    new = new.where(new.notna(), old)
+    for _ in range(len(out)):
+        _g = pd.DataFrame({'n': new, 'o': old})
+        _bad = _g.groupby('n')['o'].transform('nunique') > 1
+        if not _bad.any():
+            break
+        new = new.where(~(_bad & (new != old)), old)
+    if new.duplicated().sum() < old.duplicated().sum():
+        n_resnapped = int((new != old).sum())
+        out[date_col] = new.values
+        _pe = pd.to_datetime(out[pe_col], errors='coerce')
+        _asc = bool(old.iloc[0] <= old.iloc[-1])
+        out = out.iloc[np.lexsort((_pe.values, new.values))[::1 if _asc else -1]]
+    #  3. Whatever still collides keeps its latest filing.
+    dates = pd.to_datetime(out[date_col], errors='coerce')
+    if dates.duplicated().any():
+        kept = _latest_filing_mask(out, dates, pe_col)
+        n_dropped += int((~kept).sum())
+        out = out[kept]
+    return out, n_resnapped, n_dropped
+
+
+def _latest_filing_mask(frame, by, pe_col):
+    """True on the row to keep per value of `by`: latest `fillingDate`, then period end, then
+    frame order."""
+    key = pd.DataFrame({
+        'd': pd.Series(by, index=frame.index).values,
+        'f': (pd.to_datetime(frame['fillingDate'], errors='coerce').values
+              if 'fillingDate' in frame.columns else pd.NaT),
+        'p': (pd.to_datetime(frame[pe_col], errors='coerce').values
+              if pe_col in frame.columns else pd.NaT),
+        'o': np.arange(len(frame))}, index=frame.index)
+    keep = (key.sort_values(['d', 'f', 'p', 'o'], na_position='first', kind='mergesort')
+               .drop_duplicates('d', keep='last').index)
+    return frame.index.isin(keep)
+
+
+_DROPPED = object()
+#  the per-ROW raw inputs of each derived field (stamp_price / stamp_graham_and_epsTTM)
+_DERIVED_INPUTS = {'price': ('marketCap', 'weightedAverageShsOut'),
+                   'epsTTM': ('netIncome', 'weightedAverageShsOut'),
+                   'grahamNumber': ('netIncome', 'weightedAverageShsOut', 'bookValuePerShare'),
+                   'grahamUndefinedReason': ('netIncome', 'weightedAverageShsOut',
+                                             'bookValuePerShare')}
+
+
+def _keep_saved_stage1_rows(full, saved, n_buildable, n_dropped, refused_dates=()):
+    """The rebuilt Stage-1 rows of one source, with EXACTLY as many rows as the saved Stage-1.
+
+    `full` is the untrimmed rebuild (newest-first, one row per cdx row).  The fetch trimmed the
+    oldest `rpy` rows of the UNPRUNED history; a saved frame was pruned afterwards, so a fresh
+    trim would cut a further year (08-11: 001230.KS 9 -> 5 rows).  Rows the rebuild can compute
+    (`n_buildable`, the newest) come from the rebuild; any older row the saved Stage-1 had is
+    kept with its SAVED values (its windows reached into the pruned history), matched from the
+    oldest end, under the rebuilt date.  `n_dropped` collision rows are subtracted.
+    """
+    if saved is None or not len(saved):
+        return full.head(max(0, n_buildable))
+    k = max(0, min(len(full), len(saved) - int(n_dropped)))
+    out = full.head(k).copy()
+    n_old = k - max(0, n_buildable)
+    if n_old > 0:
+        cols = [c for c in out.columns if c in saved.columns and c not in ('date', 'source')]
+        _pos = [out.columns.get_loc(c) for c in cols]
+        out.iloc[k - n_old:, _pos] = saved.iloc[len(saved) - n_old:][cols].values
+        #  STRICT: a kept saved row whose date carries a NEW refusal cannot keep values computed
+        #  from the refused cell, and the criterion -> field mapping is not one-to-one, so the
+        #  whole row's metrics go NaN (the row and its date stay).
+        if len(refused_dates):
+            _old = out.index[k - n_old:]
+            _hit = _old[pd.to_datetime(out.loc[_old, 'date']).isin(pd.to_datetime(
+                pd.Series(list(refused_dates))))]
+            out.loc[_hit, cols] = np.nan
+    return out
+
+
+def _restamp_like_fetch(pre, post, rpy, row_dropped):
+    """The derived re-stamp on a SAVED source, adopting only what the fetch would change.
+
+    A saved frame is data-quality-pruned, so its oldest rpy-1 rows have lost the history their
+    TTM sum was taken over at fetch; re-deriving there blanks epsTTM/grahamNumber the fetch
+    kept.  So: re-derive on the pre-refusal frame (`base`) and the refused one (`post`), take
+    `post` only where the refusal moved it, and keep the saved value elsewhere.  After a
+    collision drop the fetch re-derives the TTM fields, so `base` is taken on rows whose window
+    is complete in this frame.  Both frames NEWEST-FIRST, same rows.  Returns (frame, report).
+    """
+    cols = [c for c in DERIVED_FROM_REFUSABLE + ('grahamUndefinedReason',) if c in post.columns]
+    saved = pre[cols].copy()
+    base, _ = restamp_derived_after_refusal(pre.copy())
+    new, _ = restamp_derived_after_refusal(post.copy())
+    ref = saved.copy()
+    if row_dropped:
+        full = np.arange(len(pre)) < len(pre) - (int(rpy) - 1)
+        ref.loc[full, cols] = base.loc[full, cols].values
+    out = post.copy()
+    #  a row whose OWN input to `c` was just refused follows the re-derivation even where the
+    #  pruned window already left `base` NaN (otherwise the saved value would survive)
+    def _hit(fields):
+        m = pd.Series(False, index=post.index)
+        for f in fields:
+            m |= (npol.refused_fields_mask(post, f).fillna(False).astype(bool)
+                  & ~npol.refused_fields_mask(pre, f).fillna(False).astype(bool))
+        return m
+    for c in cols:
+        a, b = base[c], new[c]
+        moved = (~((a == b) | (a.isna() & b.isna()))
+                 | (_hit(_DERIVED_INPUTS.get(c, ())) & b.isna()))
+        out[c] = ref[c].where(~moved, b)
+    #  recorded against the REFUSED frame, as the fetch does, so a cell the primary pass already
+    #  refused (e.g. `price`) is not reported twice
+    extra = npol.record_derived_refusals(out, post[cols], DERIVED_FROM_REFUSABLE)
+    return out, extra
+
+
+def sanitize_loaded_panel(dmdic, verbose=True):
+    """Apply the fetch-time ingest hygiene to a SAVED panel (the `-loadbometric` path).
+
+    A replay used to score the saved frames as they were, so rules added since the panel's
+    fetch never ran on it (the 2026-10-05 replay of 09-01 printed no INPUT SANITY line; this
+    hook refuses 1,125 cells over 89 sources on that panel, derived `grahamNumber` included).
+    Same order as the fetch: quarter collisions, then `refuse_impossible_cells`, then the
+    derived re-stamp (`_restamp_like_fetch`).  Every source this changes has its Stage-1 rows
+    REBUILT from the corrected frame with `build_bometric_rows`, so Stage-1 and Stage-2 read the
+    same cells, keeping the saved row count (`_keep_saved_stage1_rows`: the frame is
+    data-quality-pruned, so a fresh trim would cut a further year).  Untouched sources are left
+    bit-identical.  New refusals are APPENDED to `inputSanityRefusals` (the restore map
+    `data_quality` reads); fetch-time entries of re-dated sources are re-keyed to the new dates.
+    Idempotent: a second call changes nothing.  Returns (dmdic, touched sources); the caller
+    must recompute the Stage-1 baselines (`getAves2`) when the set is non-empty.
+    """
+    cdx = dmdic.get('cdx_df')
+    bm = dmdic.get('BoMetric_df')
+    if cdx is None or not len(cdx) or 'source' not in cdx.columns:
+        return dmdic, set()
+    if not cdx.index.is_unique:
+        cdx = cdx.reset_index(drop=True)
+    pos = pd.Series(np.arange(len(cdx)), index=cdx.index)
+    prior = dmdic.get('inputSanityRefusals')
+    prior = (prior.copy() if isinstance(prior, pd.DataFrame)
+             else pd.DataFrame([], columns=npol._SANITY_REPORT_COLS))
+    _norm = npol._normalise_refusal_date
+
+    #  1. QUARTER COLLISIONS (saved frame is ASCENDING per source; row order is irrelevant here)
+    coll_src = set(cdx.loc[cdx.duplicated(['source', 'date'], keep=False), 'source'])
+    replaced, rekey, dropped, n_rs, n_dr = {}, {}, {}, 0, 0
+    for src in coll_src:
+        g = cdx[cdx['source'] == src]
+        g2, rs, dr = resolve_quarter_collisions(g)
+        if not (rs or dr):
+            continue
+        n_rs, n_dr = n_rs + rs, n_dr + dr
+        if dr:
+            dropped[src] = dr
+        occ, m = {}, {}
+        for i, d in zip(g.index, g['date']):
+            k = (_norm(d), occ.get(_norm(d), 0))
+            occ[_norm(d)] = k[1] + 1
+            m[k] = _norm(g2.at[i, 'date']) if i in g2.index else _DROPPED
+        rekey[src] = m
+        replaced[src] = g2
+        pos.loc[g2.index] = np.sort(pos.loc[g2.index].values)   # keep g2's new row order
+    if replaced:
+        cdx = pd.concat([cdx[~cdx['source'].isin(replaced)]] + list(replaced.values()))
+        cdx = cdx.iloc[np.argsort(pos.loc[cdx.index].values, kind='stable')]
+    if rekey and len(prior):
+        _keep, _dates = [], []
+        _occ = (pd.to_numeric(prior['occ'], errors='coerce').fillna(0) if 'occ' in prior.columns
+                else pd.Series(0, index=prior.index))
+        for s, d, o in zip(prior['source'].astype(str), prior['date'], _occ):
+            nd = (rekey[s].get((_norm(d), int(o)), _norm(d)) if s in rekey else _norm(d))
+            _keep.append(nd is not _DROPPED)
+            _dates.append(nd)
+        prior = prior.assign(date=_dates)[_keep]
+        prior.loc[prior['source'].isin(rekey), 'occ'] = 0
+
+    #  2. REFUSAL on the whole panel (idempotent: an already-refused cell cannot fire again)
+    cdx_pre = cdx
+    cdx, rep = npol.refuse_impossible_cells(cdx, verbose=False)
+    refused_src = set(rep['source'].astype(str)) if len(rep) else set()
+    touched = set(replaced) | refused_src
+
+    #  3. DERIVED RE-STAMP and STAGE-1 REBUILD, touched sources only, NEWEST-FIRST
+    reps = [rep] if len(rep) else []
+    new_cdx, new_bm = [], []
+    if touched:
+        dd = cdic.getDicts()
+        packed = (dd[2], dd[3], dd[5], dd[4], dd[6])
+        bm_cols = list(bm.columns) if bm is not None else list(
+            utils.initBoMetric_fromDict()['BoMetric_df'].columns)
+        for src, g in cdx[cdx['source'].isin(touched)].iloc[::-1].groupby('source', sort=False):
+            tf = g.reset_index(drop=True)
+            _rpy = rp.rows_per_year(tf[rp.FREQ_COLUMN].iloc[0]
+                                    if rp.FREQ_COLUMN in tf.columns else rp.UNKNOWN)
+            if src in refused_src or src in dropped:
+                tf, extra = _restamp_like_fetch(cdx_pre.loc[g.index].reset_index(drop=True),
+                                                tf, _rpy, src in dropped)
+                if len(extra):
+                    reps.append(extra)
+            new_cdx.append(tf.iloc[::-1].set_index(g.index[::-1]))
+            tmp = pd.DataFrame(columns=bm_cols)
+            tmp['date'] = tf['date'].values
+            tmp['source'] = src
+            full = build_bometric_rows(tf, tmp, _rpy, dicts=packed, trim=False)
+            _rd = {d for r in reps if len(r)
+                   for d in r.loc[r['source'].astype(str) == src, 'date']}
+            new_bm.append(_keep_saved_stage1_rows(
+                full, bm[bm['source'] == src] if bm is not None else None,
+                len(tf) - int(_rpy), dropped.get(src, 0), refused_dates=_rd))
+        cdx = pd.concat([cdx[~cdx['source'].isin(touched)]] + new_cdx)
+        cdx = cdx.iloc[np.argsort(pos.loc[cdx.index].values, kind='stable')]
+        if bm is not None:
+            order = {s: i for i, s in enumerate(pd.unique(bm['source']))}
+            rebuilt = gdg.forceNumOnDf(pd.concat(new_bm, ignore_index=True))
+            bm = pd.concat([bm[~bm['source'].isin(touched)], rebuilt], ignore_index=True)
+            bm = bm.iloc[np.argsort(bm['source'].map(order).fillna(len(order)).values,
+                                    kind='stable')].reset_index(drop=True)
+    new_rep = (pd.concat(reps, ignore_index=True) if reps
+               else pd.DataFrame([], columns=npol._SANITY_REPORT_COLS))
+    out = dict(dmdic)
+    out['cdx_df'] = cdx
+    if bm is not None:
+        out['BoMetric_df'] = bm
+    out['inputSanityRefusals'] = (pd.concat([prior, new_rep], ignore_index=True)
+                                  if len(new_rep) else prior)
+    if verbose:
+        print('INPUT SANITY (load path): %d cell(s) newly refused across %d source(s); '
+              'QUARTER COLLISIONS: %d source(s), %d row(s) re-snapped, %d dropped; Stage-1 '
+              'rows rebuilt for %d source(s).'
+              % (len(new_rep), int(new_rep['source'].nunique()) if len(new_rep) else 0,
+                 len(replaced), n_rs, n_dr, len(touched)), flush=True)
+    return out, touched
 
 
 def stamp_frequency_and_graham(tempfund, conflicts=None):

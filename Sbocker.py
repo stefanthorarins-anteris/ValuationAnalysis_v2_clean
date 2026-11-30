@@ -1268,6 +1268,21 @@ def main():
             # exact 0.0 is a reliable one.
             utils.check_bometric_basis(datandmetricdic,
                                        configdic['loadBoMetricfname'])
+            # THE FETCH-TIME INGEST HYGIENE, ON THE REPLAY TOO (2026-11-29): quarter-collision
+            # repair, input-sanity refusal and the derived re-stamp, with Stage-1 rebuilt for
+            # every source it touches -- so the saved Stage-1 baselines must be recomputed.
+            datandmetricdic, _sanitized = gdf.sanitize_loaded_panel(datandmetricdic)
+            if _sanitized:
+                datandmetricdic.update(csf.getAves2(datandmetricdic['BoMetric_df']))
+            # WHICH PANEL THIS REPLAY SCORED, for RunProvenance: its own fetch date (stamped at
+            # fetch since 2026-11-29; older panels carry it only in the filename).
+            import re as _re_pd
+            _pd_m = _re_pd.search(r'_(\d{4}-\d{2}-\d{2})_len',
+                                  os.path.basename(str(configdic['loadBoMetricfname'])))
+            datandmetricdic['panel_fetch_date'] = (datandmetricdic.get('panel_fetch_date')
+                                                   or (_pd_m.group(1) if _pd_m else None))
+            datandmetricdic['panel_loaded_from'] = os.path.basename(
+                str(configdic['loadBoMetricfname']))
 
             # UNIVERSE PROVENANCE ON THE LOAD PATH (2026-08-03).  The fetch-path stamp
             # sits inside `if not loadBoMetricbool:`, and the configdic spread that

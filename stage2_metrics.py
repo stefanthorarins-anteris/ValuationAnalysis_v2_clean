@@ -717,11 +717,13 @@ def free_cash_flow_per_share_growth(tempfcf, tempshares, nq,
     """COMPOUND ANNUAL growth of TRAILING-YEAR FCF-per-share across the scoring window
     (call site: postBoRank._compute_ticker_metrics).
 
-        (FCFps_ttm_newest / FCFps_ttm_oldest) ** (1 / years),  years = (rows - rpy) / rpy
+        (FCFps_ttm_newest / FCFps_ttm_oldest) ** (1 / years) - 1
 
-    minus 1, where each endpoint is the SUM of `rpy` consecutive per-share cells -- the newest
-    full year, `.iloc[0:rpy]`, against the oldest full year inside the window.  REFUSED (NaN)
-    when either trailing year is incomplete, non-finite, or NOT STRICTLY POSITIVE.
+    where each endpoint is the SUM of `rpy` consecutive per-share cells -- the newest full
+    year, `.iloc[0:rpy]`, against the oldest full year inside the window -- and `years` is the
+    calendar span between the two legs' end dates (row count / rpy only without dates).
+    REFUSED (NaN) when either year is incomplete or non-finite, or when only the OLDEST year is
+    non-positive (a turnaround).  A non-positive NEWEST year takes FCF_GROWTH_BURN_FLOOR.
 
     WHAT THIS REPLACES, AND WHY A MEAN OF RATIOS WAS NOT A GROWTH RATE.  Until 2026-10-05 this
     was `(fcf/shares).pct_change(-rpy)` reduced by a mean over the 16 window cells.  Each cell
@@ -763,15 +765,16 @@ def free_cash_flow_per_share_growth(tempfcf, tempshares, nq,
     3-of-4-quarter numerator over a 4-quarter denominator understates growth by an arithmetic
     artifact rather than reporting one.
 
-    BOTH LEGS MUST BE POSITIVE, AND A REFUSED NAME IS REFUSED, NOT CORRECTED.  A fractional
-    power of a negative ratio is undefined, and a ratio of two negatives is a number whose
-    sign says nothing about the direction of travel.  For a cash-BURNING company there is no
-    growth rate to state, so this metric abstains and the absence flows to the ordinary
-    Stage-2 coverage policy (column median, i.e. neutral -- `freeCashFlowPerShareGrowth` is
-    not in `postBoRank.ADVERSE_ABSENCE_MULTIPLIER`).  That is not a hole in the vector: the
-    LEVEL question for those names is carried by `freeCashFlowYield` (w = 0.0617), which is
-    defined, negative, and scoring them on it.  MEASURED: 10 of 100 names refused on
-    2026-10-05, 10 on 08-29, 11 on 08-11.
+    A NON-POSITIVE LEG HAS NO RATE, AND THE TWO DIRECTIONS ARE TREATED DIFFERENTLY.  A
+    fractional power of a negative ratio is undefined, and a ratio of two negatives says
+    nothing about the direction of travel.  On 2026-10-05, 32 of the 40 refused names (all six
+    pools) were TURNAROUNDS -- oldest year <= 0, newest > 0 -- including all 10 in the general
+    top-100; 4 went from positive to burning cash and 4 burned cash in both years.
+      * TURNAROUND: abstains; the cell is filled at the column median and the imputation
+        ladder charges that fill like any other imputed weight (owner ruling: the charge
+        stays).  No adverse multiplier -- not in `postBoRank.ADVERSE_ABSENCE_MULTIPLIER`.
+      * BURNING CASH ON THE NEWEST YEAR: not the median -- the metric floor
+        `FCF_GROWTH_BURN_FLOOR` (strict, per owner preference).
 
     A NEAR-ZERO POSITIVE BASE YEAR STILL STRETCHES THE RATIO, and no floor is applied against
     it -- measured, not assumed.  An `EPS_MEAN_FLOOR_FRAC`-style floor at 1% of the base
@@ -802,44 +805,70 @@ def free_cash_flow_per_share_growth(tempfcf, tempshares, nq,
     re-enters the ranked output.
 
     Both legs are per-share trailing-YEAR flows, so the ratio is dimensionless and
-    currency-invariant, and the ANNUALISATION carries the frequency: `years` is derived from
-    the row count and `rpy`, so a 16-row quarterly window and an 8-row semi-annual one are
-    both the same three years.  `tempcdx` -- see free_cash_flow_yield.
+    currency-invariant, and the ANNUALISATION carries the frequency: `years` is the calendar
+    span between the legs, so a 16-row quarterly window and an 8-row semi-annual one are both
+    the same three years (and a window with a missing quarter is not mistaken for 3 years).  `tempcdx` -- see free_cash_flow_yield.
     """
-    try:
-        fcfps = (pd.to_numeric(pd.Series(tempfcf).reset_index(drop=True), errors='coerce')
-                 / pd.to_numeric(pd.Series(tempshares).reset_index(drop=True),
-                                 errors='coerce'))
-        fcfps = fcfps.replace([np.inf, -np.inf], np.nan)
-        w = rp.scale_window(nq, rpy)
-        #  POLICY GATE, value discarded -- see "THE SEAM IS KEPT" above.
-        _gate = _reduce(fcfps, 'freeCashFlowPerShareGrowth', w, rpy,
-                        tempcdx=tempcdx, scoring_nq=nq)
-        if pd.isna(_gate):
-            return np.nan
-        if w and len(fcfps) > w:
-            fcfps = fcfps.head(w)
-        rows = len(fcfps)
-        n = int(rpy)
-        if n < 1 or rows < 2 * n:
-            #  the two trailing years would overlap (or there is no window at all), so there
-            #  is no span to annualise over
-            return np.nan
-        newest = fcfps.iloc[0:n]
-        oldest = fcfps.iloc[rows - n:rows]
-        if newest.isna().any() or oldest.isna().any():
-            #  an INCOMPLETE year is refused, never summed short -- altman_z's rule
-            return np.nan
-        ttm_new = _finite(newest.sum())
-        ttm_old = _finite(oldest.sum())
-        if ttm_new is None or ttm_old is None or ttm_new <= 0 or ttm_old <= 0:
-            return np.nan
-        years = (rows - n) / float(rpy)
-        if years <= 0:
-            return np.nan
-        return (ttm_new / ttm_old) ** (1.0 / years) - 1.0
-    except Exception:
+    fcfps = (pd.to_numeric(pd.Series(tempfcf).reset_index(drop=True), errors='coerce')
+             / pd.to_numeric(pd.Series(tempshares).reset_index(drop=True), errors='coerce'))
+    fcfps = fcfps.replace([np.inf, -np.inf], np.nan)
+    w = rp.scale_window(nq, rpy)
+    #  POLICY GATE, value discarded -- see "THE SEAM IS KEPT" above.
+    _gate = _reduce(fcfps, 'freeCashFlowPerShareGrowth', w, rpy,
+                    tempcdx=tempcdx, scoring_nq=nq)
+    if pd.isna(_gate):
         return np.nan
+    if w and len(fcfps) > w:
+        fcfps = fcfps.head(w)
+    rows = len(fcfps)
+    n = int(rpy)
+    if n < 1 or rows < 2 * n:
+        #  the two trailing years would overlap (or there is no window at all), so there
+        #  is no span to annualise over
+        return np.nan
+    newest = fcfps.iloc[0:n]
+    oldest = fcfps.iloc[rows - n:rows]
+    if newest.isna().any() or oldest.isna().any():
+        #  an INCOMPLETE year is refused, never summed short -- altman_z's rule
+        return np.nan
+    ttm_new = _finite(newest.sum())
+    ttm_old = _finite(oldest.sum())
+    if ttm_new is None or ttm_old is None:
+        return np.nan
+    if ttm_new <= 0:
+        #  BURNING CASH NOW: the metric's floor, not the median (FCF_GROWTH_BURN_FLOOR).
+        return FCF_GROWTH_BURN_FLOOR
+    if ttm_old <= 0:
+        #  TURNAROUND: no rate from a non-positive base -- median fill + ladder charge (owner).
+        return np.nan
+    years = _leg_span_years(tempcdx, rows, n, rpy)
+    if not years or years <= 0:
+        return np.nan
+    try:
+        return (ttm_new / ttm_old) ** (1.0 / years) - 1.0
+    except OverflowError:
+        #  a near-zero base over a sub-year span: no finite rate to state
+        return np.nan
+
+
+#  The value a name burning cash on its NEWEST trailing year takes: the analytic limit of the
+#  growth rate as the newest leg -> 0+, i.e. -100%/yr, the floor of the metric -- the same
+#  column-space boundary idiom as `nan_policy.BOUNDARY_LIMIT['grahamNumberToPrice']`, not the
+#  ladder multiplier, which leaves the cell at the median.  Strict, per owner preference.
+FCF_GROWTH_BURN_FLOOR = -1.0
+
+
+def _leg_span_years(tempcdx, rows, n, rpy):
+    """Years between the two trailing-year legs' END dates (rows 0 and rows-n, newest-first),
+    from `periodEndDate` (else `date`); the row count / rpy only when no dates are available."""
+    for col in ('periodEndDate', 'date'):
+        if tempcdx is not None and col in getattr(tempcdx, 'columns', []):
+            d = pd.to_datetime(pd.Series(tempcdx[col]).reset_index(drop=True), errors='coerce')
+            if len(d) >= rows and pd.notna(d.iloc[0]) and pd.notna(d.iloc[rows - n]):
+                a, b = d.iloc[0], d.iloc[rows - n]
+                return abs((a.year - b.year) * 12 + (a.month - b.month)
+                           + (a.day - b.day) / 30.4375) / 12.0
+    return (rows - n) / float(rpy)
 
 
 def interest_coverage(tempcdx, nq, rpy=rp.DEFAULT_ROWS_PER_YEAR):

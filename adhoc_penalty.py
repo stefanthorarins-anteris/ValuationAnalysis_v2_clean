@@ -242,11 +242,13 @@ def write_evidence_csv(book, path=None, run_date=None):
         if df.empty:
             out = pd.DataFrame(columns=list(ITEM_COLUMNS) + ['section'])
         else:
-            tot = (df.groupby('source', as_index=False)
+            #  PER (pool, source): each pool scores its own names, so a name charged in two pools
+            #  carries two totals -- one sum across pools would be a score nobody received.
+            tot = (df.assign(pool=df['pool'].fillna(''))
+                     .groupby(['pool', 'source'], as_index=False, sort=False)
                      .agg(points=('points', 'sum'), penalty=('penalty', 'sum'),
                           check=('check', lambda s: '%d check(s)' % len(s)),
                           reason=('reason', lambda s: ' | '.join(s))))
-            tot['pool'] = ''
             out = pd.concat([tot.assign(section='per_source')[
                                  list(ITEM_COLUMNS) + ['section']],
                              df.assign(section='per_item')],

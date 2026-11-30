@@ -84,9 +84,12 @@ def test_a_company_whose_cash_BURN_QUADRUPLED_is_never_scored_as_GROWING():
     f = _frame([-4, -4, -4, -4,  -3, -3, -3, -3,  -2, -2, -2, -2,  -1, -1, -1, -1,
                 -1, -1, -1, -1])
     out = _value(f)
-    assert np.isnan(out), (
+    #  2026-11-30 (owner, strict): burning cash NOW takes the metric floor, not the median.
+    assert out == sm.FCF_GROWTH_BURN_FLOOR, (
         'a quadrupling cash burn was given a growth score of %r. The pre-fix code returned '
         '+0.4583 here.' % out)
+    #  and a name that STARTED burning cash (positive base) takes the same floor
+    assert _value(_frame([-1] * 4 + [2] * 16)) == sm.FCF_GROWTH_BURN_FLOOR
 
 
 # =========================================================================== #
@@ -158,7 +161,7 @@ def test_a_refused_name_gets_NaN_and_not_a_zero_or_a_floor():
     data that does not support it, on a column with a positive weight.  Same rule
     `nav_per_share_growth` states for a non-positive book value.
     """
-    out = _value(_frame([-1] * 20))
+    out = _value(_frame([1] * 4 + [-1] * 16))       # a TURNAROUND: refused, median + charge
     assert out is not None and np.isnan(out) and not isinstance(out, bool)
     assert out != 0.0 or np.isnan(out)
 

@@ -770,6 +770,24 @@ def latest_row_value(df, col):
     return float(vals.iloc[0])
 
 
+def page_current_ratio(cdx, ticker):
+    """Current ratio for one page: OUR quotient from the panel (postBo's
+    `_current_ratio_panel_table`, the CSV's own function), the vendor `currentRatio` cell only
+    as a value-checked fallback, logged by name (register Q-110).  NaN when neither answers."""
+    try:
+        import postBo as _pb
+        v = _pb._current_ratio_panel_table(cdx).get(ticker)
+        if v is None:
+            raw = latest_row_value(cdx, 'currentRatio')
+            v = _pb._current_ratio_value(raw)
+            log.warning("currentRatio %s: no panel quotient; vendor fallback %r -> %s",
+                        ticker, raw, 'refused' if v is None and raw == raw else v)
+    except Exception as _e:                                   # pragma: no cover - defensive
+        log.warning("currentRatio %s: not computed (%s); shown as absent.", ticker, _e)
+        v = None
+    return np.nan if v is None else float(v)
+
+
 def compute_operating_margin(df):
     """Compute operating margin from quarterly data (latest row)."""
     if df is None or df.empty:
@@ -2657,7 +2675,7 @@ class PresentationBuilder:
         # ANNUAL Net Debt/EBITDA from the extended pool -- the same value Section C displays
         # and the same basis R4's "> 4x" limb is written for (never the raw per-period field).
         net_debt_ebitda = self.ext_val(ticker, 'net_debt_ebitda')
-        curr_ratio = L('currentRatio')
+        curr_ratio = page_current_ratio(cdx, ticker)
         op_margin = compute_operating_margin(cdx)
         fcf_margin = compute_fcf_margin_ttm(cdx, _rpy)
         cash_conv = compute_cash_conversion(cdx, _rpy)
@@ -2826,7 +2844,19 @@ class PresentationBuilder:
                 "Accrual-backed profitability: strong profitability alongside " + "; ".join(acc_bits)
                 + " — the returns may not be cash-backed." + _r1cav)
         # R4 MEDIUM — leverage-inflated ROE (suppress FIN)
-        if not is_fin and not np.isnan(roe) and roe > 0.15:
+        #  NEGATIVE EQUITY FIRES R4 OUTRIGHT -- the strict treatment, per owner preference:
+        #  moatIdentifier leaves TL/Equity NaN on such a window, which must not read as "no
+        #  leverage problem".  The text states what was measured, not more.
+        _neg_eq = moat.get('negativeEquity')
+        if not is_fin and _neg_eq is not None and _neg_eq == _neg_eq and bool(_neg_eq):
+            _newest = moat.get('negativeEquityNewest')
+            add('R4', ['returnOnEquity'],
+                "Negative equity: " + (str(moat.get('negativeEquityNote') or '')
+                                       or "equity <= 0 in the moat window")
+                + ", so ROE and TL/Equity are undefined"
+                + (" -- and the company is insolvent on its newest filing."
+                   if _newest is not None and _newest == _newest and bool(_newest) else "."))
+        elif not is_fin and not np.isnan(roe) and roe > 0.15:
             lev = []
             if not np.isnan(tl_to_equity) and tl_to_equity < 0:
                 lev.append(f"TL/Equity fails its 0.8 bar (stored {tl_to_equity:.2f})")
