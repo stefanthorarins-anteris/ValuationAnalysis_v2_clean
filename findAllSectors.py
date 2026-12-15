@@ -54,6 +54,13 @@ PROFILE_CAPTURE_FIELDS = tuple(sorted({
     'symbol', 'sector', 'industry', 'isin', 'volAvg',
     'price', 'currency',
     'isActivelyTrading', 'exchange', 'exchangeShortName', 'country', 'beta',
+    #  `description` (2026-12-15): read into its OWN artifact, `descriptiondic_fmp_<date>.pickle`,
+    #  not the volavgdic entry -- it is long free text with no as-of meaning, and the volavg
+    #  entry is read per symbol by the dedup.  Consumer: consolidated_pairs.description_signal
+    #  (parent / consolidated-subsidiary candidates).  Listed here so the fingerprint changes
+    #  and the next run REBUILDS the maps on its own -- without that the gate would skip and the
+    #  field would never land, which is the 2026-08-10 failure.
+    'description',
 } | set(PROFILE_EXTRA_CAPTURE_FIELDS)))
 
 #  The stamp file.  A SEPARATE artifact rather than a key inside `volavgdic_fmp_*.pickle`,
@@ -287,6 +294,7 @@ def buildSectorIndustryMaps(symbols, baseurl, api_key, batch_size=100, pace=None
     #  capture SET impossible to compare against what is on disk -- see PROFILE_CAPTURE_FIELDS
     #  and `profile_capture_fingerprint`.
     extradic = {f: {} for f in PROFILE_EXTRA_CAPTURE_FIELDS}
+    descriptiondic = {}
     for prof in profiles:
         sym = prof.get('symbol') if isinstance(prof, dict) else None
         if not sym:
@@ -497,6 +505,15 @@ def buildSectorIndustryMaps(symbols, baseurl, api_key, batch_size=100, pace=None
         #  changes by a byte.
         for _f in PROFILE_EXTRA_CAPTURE_FIELDS:
             extradic[_f][sym] = prof.get(_f)
+        #  `description`: same payload, zero extra calls.  Read by
+        #  consolidated_pairs.description_signal to spot one company's profile naming another
+        #  as its subsidiary / parent.  Its own artifact -- see PROFILE_CAPTURE_FIELDS.
+        #  Stored WITH the profile's companyName, so the reader can match one company's text
+        #  against the other's name without reading the volavgdic (single-reader seam).
+        _desc = prof.get('description')
+        if isinstance(_desc, str) and _desc.strip():
+            descriptiondic[sym] = {'description': _desc,
+                                   'companyName': extradic['companyName'].get(sym)}
         sec = prof.get('sector')
         sectordic.setdefault(sec, []).append(sym)
 
@@ -574,6 +591,16 @@ def buildSectorIndustryMaps(symbols, baseurl, api_key, batch_size=100, pace=None
     merged_volavg, n_kept_v = _merge_industry_dics(
         _read_pickle_or_none(_prev_volavg) if _prev_volavg else None, volavg_dated)
     pd.to_pickle(merged_volavg, f'volavgdic_fmp_{fidag}.pickle')
+    #  Company descriptions: own dated artifact, same merge-never-overwrite discipline (a symbol
+    #  this run did not fetch keeps its previous text).  Written BEFORE the schema stamp, like
+    #  every other artifact of this payload.
+    _prev_desc = _newest_dated_pickle('descriptiondic_fmp_*.pickle')
+    merged_desc, _n_kept_d = _merge_industry_dics(
+        _read_pickle_or_none(_prev_desc) if _prev_desc else None, descriptiondic)
+    pd.to_pickle(merged_desc, f'descriptiondic_fmp_{fidag}.pickle')
+    print(f'[sector/industry build] company DESCRIPTION captured for {len(descriptiondic)} '
+          f'symbols -> descriptiondic_fmp_{fidag}.pickle (kept {_n_kept_d} pre-existing '
+          f'entr(ies)). Read by consolidated_pairs (parent/subsidiary candidates).')
     #  THE CAPTURE-SCHEMA STAMP, written LAST -- only after every artifact this payload
     #  produces is on disk.  Writing it earlier would let a crash mid-write leave a stamp
     #  asserting a field set the maps do not actually carry, which is worse than no stamp:

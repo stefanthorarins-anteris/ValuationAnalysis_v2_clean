@@ -174,6 +174,15 @@ SANITY_REFUSED_COLUMN = 'sanityRefusedFields'
 _SANITY_REFUSED_SEP = '|'
 
 
+def refused_stamp(value):
+    """One stamp cell as a string: '' for an unstamped row, WHETHER IT HOLDS NaN OR ''.  The
+    two spellings both mean 'nothing refused here' (a panel carries both: '' on the other rows
+    of a refused ticker, NaN on tickers with no refusal), and `str(NaN)` is the token 'nan'."""
+    if value is None or (not isinstance(value, str) and pd.isna(value)):
+        return ''
+    return str(value)
+
+
 def refused_fields_mask(df, field, column=SANITY_REFUSED_COLUMN):
     """Boolean Series: True where `field` was DELIBERATELY REFUSED by §5 on that row.
 
@@ -1552,9 +1561,28 @@ SANITY_REFUSAL_LEVEL_COLUMN = 'sanityRefusalLevel'
 PRICE_SCALE_WITNESS_FIELD = 'weightedAverageShsOut'
 PRICE_SCALE_WITNESS_FACTOR = 5.0
 PRICE_SCALE_WITNESS_MIN_ROWS = 4
+#  THE FETCH-TIME WITNESS, PERSISTED (fix 2026-12-15).  At fetch the rule runs on one ticker's
+#  WHOLE history; `data_quality` then deletes a prefix of some histories, so a replay that
+#  re-derives the median from the SAVED panel uses a DIFFERENT median and refuses cells the
+#  fetch accepted (MTVA 8 dates and PTAL.L 2017-10-01 on the 2026-12-15 panel, 36 cells).
+#  The fetch now records `{source: (median, usable-row count)}` under this panel-dict key
+#  and the replay reuses it, so both read the SAME witness.  Kept in the panel dict rather
+#  than as a cdx column: it is one number per source, and a new column would ride through
+#  every cdx consumer.
+SHARE_COUNT_WITNESS_STATS_KEY = 'shareCountWitnessStats'
 
 
-def share_count_witness_ratio(df, source_col='source'):
+def share_count_witness_stats(df):
+    """(median, usable-row count) of ONE source's share count -- the numbers the witness
+    compares each row against.  Computed exactly as `share_count_witness_ratio` does."""
+    if PRICE_SCALE_WITNESS_FIELD not in df.columns:
+        return (np.nan, 0)
+    sh = pd.to_numeric(df[PRICE_SCALE_WITNESS_FIELD], errors='coerce')
+    sh = sh.where(sh > 0)
+    return (float(sh.median()) if sh.count() else np.nan, int(sh.count()))
+
+
+def share_count_witness_ratio(df, source_col='source', fetch_stats=None):
     """Series: how many times off its SOURCE'S OWN median each row's share count sits.
 
     Symmetric -- `max(shares/median, median/shares)` -- because a break can be in either
@@ -1566,6 +1594,11 @@ def share_count_witness_ratio(df, source_col='source'):
     A frame with no `source` column is treated as ONE source, which is exactly what it is on
     the live path: the hook in `getData_fmp.getFundamentalsData` passes `tempfund`, one
     ticker's whole history, so the source's own median is already in hand with no groupby.
+
+    `fetch_stats` -- `{source: (median, count)}` recorded at FETCH (see
+    `SHARE_COUNT_WITNESS_STATS_KEY`).  A source found there is measured against its
+    fetch-time median and count instead of the (possibly pruned) frame's own; any other source
+    is computed from the frame as before.
     """
     if PRICE_SCALE_WITNESS_FIELD not in df.columns:
         return pd.Series(np.nan, index=df.index, dtype='float64')
@@ -1575,6 +1608,14 @@ def share_count_witness_ratio(df, source_col='source'):
         grp = df[source_col].astype(str)
         med = sh.groupby(grp).transform('median')
         cnt = sh.groupby(grp).transform('count')
+        if fetch_stats:
+            have = grp.isin(set(map(str, fetch_stats)))
+            if bool(have.any()):
+                _fs = {str(k): v for k, v in fetch_stats.items()}
+                med = med.where(~have, grp.map(lambda g: _fs.get(g, (np.nan, 0))[0])
+                                .astype('float64'))
+                cnt = cnt.where(~have, grp.map(lambda g: _fs.get(g, (np.nan, 0))[1])
+                                .astype('float64'))
     else:
         med = pd.Series(sh.median(), index=df.index, dtype='float64')
         cnt = pd.Series(float(sh.count()), index=df.index, dtype='float64')
@@ -1584,7 +1625,8 @@ def share_count_witness_ratio(df, source_col='source'):
     return ratio.where(cnt >= PRICE_SCALE_WITNESS_MIN_ROWS)
 
 
-def price_scale_hits(df, pb_alarm=None, pb_wide=None, source_col='source'):
+def price_scale_hits(df, pb_alarm=None, pb_wide=None, source_col='source', witness_stats=None,
+                     witness_available=True):
     """DataFrame [row, relation, ratio, fields] -- one row per price-scale contradiction.
 
     `ratio` is the price/book multiple itself, so the refusal CSV carries the number that
@@ -1703,7 +1745,13 @@ def price_scale_hits(df, pb_alarm=None, pb_wide=None, source_col='source'):
     #  and why the temporal-shape discriminator was built and rejected.  The parameter is kept
     #  so a test can exercise the mechanism explicitly (`pb_wide=PRICE_SCALE_PB_WIDE_PROPOSED`)
     #  without arming it for the run.
-    wr = share_count_witness_ratio(df, source_col=source_col)
+    #  `witness_available=False` is the REPLAY of a panel whose fetch ran this witness but did
+    #  not record its median (panels fetched 2026-09-07 .. 2026-12-15): the witnessed band was
+    #  already applied there on the FULL history, and re-deriving it from the pruned panel is
+    #  the over-refusal this flag exists to stop.  Only the band is skipped; the floor is
+    #  row-local and still runs, and a floor hit is labelled "witness unknown".
+    wr = (share_count_witness_ratio(df, source_col=source_col, fetch_stats=witness_stats)
+          if witness_available else pd.Series(np.nan, index=df.index, dtype='float64'))
     witness = (wr >= float(PRICE_SCALE_WITNESS_FACTOR)).fillna(False)
     bad = (domain & ((pb < cut) | ((pb < wide) & witness))).fillna(False)
     if not bool(bad.any()):
@@ -1956,9 +2004,9 @@ def record_derived_refusals(post, pre, fields, source_col='source', date_col='da
         existing = (post[SANITY_REFUSED_COLUMN].astype('object')
                     if SANITY_REFUSED_COLUMN in post.columns
                     else pd.Series('', index=post.index, dtype='object'))
-        existing = existing.where(existing.notna(), '')
+        #  Refused rows only; every other row keeps its stamp as it was (NaN stays NaN).
         for idx, fs in newly.items():
-            prev = {t for t in str(existing.at[idx]).split(_SANITY_REFUSED_SEP) if t}
+            prev = {t for t in refused_stamp(existing.at[idx]).split(_SANITY_REFUSED_SEP) if t}
             existing.at[idx] = _SANITY_REFUSED_SEP.join(sorted(prev | fs))
         post[SANITY_REFUSED_COLUMN] = existing
     return pd.DataFrame(rec, columns=_SANITY_REPORT_COLS)
@@ -2340,7 +2388,8 @@ def _drop_price_scale_on_already_refused_equity(hits, verbose=False):
     return hits[~drop].reset_index(drop=True)
 
 
-def refuse_impossible_cells(df, date_col='date', source_col='source', verbose=False):
+def refuse_impossible_cells(df, date_col='date', source_col='source', verbose=False,
+                            witness_stats=None, witness_available=True):
     """Replace every cell a relation contradicts with NaN.  Returns (frame, report).
 
     THIS IS AN ABSTENTION, NOT AN EJECTION.  The row stays, the source stays, the name still
@@ -2356,6 +2405,13 @@ def refuse_impossible_cells(df, date_col='date', source_col='source', verbose=Fa
 
     `df` may hold one source (the live call site, inside the fetch loop) or many (a saved
     panel); the spike rule is applied PER SOURCE either way.
+
+    `witness_stats` / `witness_available` are forwarded to `price_scale_hits`; the replay
+    (`getData_fmp.sanitize_loaded_panel`) sets them so a saved panel reads the fetch's witness.
+
+    UNTOUCHED ROWS ARE RETURNED BIT-IDENTICAL, stamp columns included (fix 2026-12-15): the
+    stamps are written on refused rows only.  The merge used to rewrite the whole column and
+    turn every NaN stamp into '' (~279k rows of the 12-15 panel on replay).
     """
     if df is None or len(df) == 0:
         return df, pd.DataFrame([], columns=_SANITY_REPORT_COLS)
@@ -2372,7 +2428,8 @@ def refuse_impossible_cells(df, date_col='date', source_col='source', verbose=Fa
     #  the price-scale contradiction.  The third is per-ROW and needs no neighbours, so it
     #  runs on the whole frame like the first rather than per source like the spike rule.
     parts = [impossible_relation_hits(df),
-             price_scale_hits(df, source_col=source_col)]
+             price_scale_hits(df, source_col=source_col, witness_stats=witness_stats,
+                              witness_available=witness_available)]
     if source_col in df.columns and df[source_col].nunique() > 1:
         for _, sub in df.groupby(source_col, sort=False):
             parts.append(scale_spike_hits(sub, date_col=date_col))
@@ -2445,13 +2502,16 @@ def refuse_impossible_cells(df, date_col='date', source_col='source', verbose=Fa
     #  Merged with any existing value rather than overwritten: this function is idempotent by
     #  design (a refused cell is already NaN, so no relation fires on it a second time) and
     #  `data_quality.filter_invalid_data` runs TWICE on the live path.
+    #  ONLY THE REFUSED ROWS ARE WRITTEN (fix 2026-12-15).  An existing column keeps every
+    #  other row exactly as it was -- NaN stays NaN, '' stays '' -- so a replay leaves an
+    #  untouched row bit-identical, as `sanitize_loaded_panel` promises.  A column CREATED
+    #  here is '' on the other rows, unchanged from before (the per-ticker fetch path).
     if refused_by_row:
         existing = (out[SANITY_REFUSED_COLUMN].astype('object')
                     if SANITY_REFUSED_COLUMN in out.columns
                     else pd.Series('', index=out.index, dtype='object'))
-        existing = existing.where(existing.notna(), '')
         for row, fields in refused_by_row.items():
-            prev = {t for t in str(existing.at[row]).split(_SANITY_REFUSED_SEP) if t}
+            prev = {t for t in refused_stamp(existing.at[row]).split(_SANITY_REFUSED_SEP) if t}
             existing.at[row] = _SANITY_REFUSED_SEP.join(sorted(prev | fields))
         out[SANITY_REFUSED_COLUMN] = existing
     #  THE LEVEL STAMP (Q-74), in its OWN column -- see `SANITY_REFUSAL_LEVEL_COLUMN` for why it
@@ -2461,9 +2521,8 @@ def refuse_impossible_cells(df, date_col='date', source_col='source', verbose=Fa
         _ex = (out[SANITY_REFUSAL_LEVEL_COLUMN].astype('object')
                if SANITY_REFUSAL_LEVEL_COLUMN in out.columns
                else pd.Series('', index=out.index, dtype='object'))
-        _ex = _ex.where(_ex.notna(), '')
         for row, levels in level_by_row.items():
-            prev = {t for t in str(_ex.at[row]).split(_SANITY_REFUSED_SEP) if t}
+            prev = {t for t in refused_stamp(_ex.at[row]).split(_SANITY_REFUSED_SEP) if t}
             _ex.at[row] = _SANITY_REFUSED_SEP.join(sorted(prev | levels))
         out[SANITY_REFUSAL_LEVEL_COLUMN] = _ex
     report = pd.DataFrame(rec, columns=_SANITY_REPORT_COLS)

@@ -253,6 +253,12 @@ def transfer_outputs_to_drive(transfer_dir, configdic, verbose=True):
         'isindic_fmp_*.pickle',
         'sectorsdic_fmp.pickle',
         'industrydic_fmp_*.pickle',
+        #  Company descriptions (+ profile companyName), captured from the same profile
+        #  payload since 2026-12-15; the consolidated-pair description signal reads them.
+        'descriptiondic_fmp_*.pickle',
+        #  Parent / consolidated-subsidiary candidates with evidence (consolidated_pairs.py),
+        #  the record a human reads before adding a pair to ConsolidatedPairsConfirmed.csv.
+        'ConsolidatedPairCandidates_*.csv',
     ]
 
     # Directory artifacts.
@@ -1114,14 +1120,20 @@ def main():
             #     ages off on the cadence at which the answer can change.
             #   * it banked every OTHER `tickersfailed` name permanently and reasonlessly,
             #     so one slow vendor night was indistinguishable from a confirmed
-            #     duplicate.  Those are now `transient_fetch`, 14 days.
+            #     duplicate.  Those are now `vendor_data_gap` (90 days) for the HTTP-200
+            #     content gates, `parse_error` / `transient_fetch` (14 days) otherwise.
             # Existing entries are merged, not overwritten: a hand-edited line wins over a
             # machine re-observation of the same (ticker, category).
             _newmanelim_entries = exclusions.merge_entries(
                 (configdic.get('exclusion_verdict').entries
                  if configdic.get('exclusion_verdict') is not None else []),
                 exclusions.propose_from_run(getfunddic['tickersfailed'],
-                                            getfunddic['lenfail']))
+                                            getfunddic['lenfail'],
+                                            pricefail=getfunddic.get('pricefail'),
+                                            emptyfail=getfunddic.get('emptyfail'),
+                                            datefail=getfunddic.get('datefail'),
+                                            parsefail=getfunddic.get('parsefail'),
+                                            malformedfail=getfunddic.get('malformedfail')))
             newmanelimtckrs = sorted({e.ticker for e in _newmanelim_entries
                                       if e.status == 'live'})
             datandmetricdic.update(getfunddic)

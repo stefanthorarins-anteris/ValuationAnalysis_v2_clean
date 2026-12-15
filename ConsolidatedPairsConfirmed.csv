@@ -1,0 +1,9 @@
+# HUMAN-CONFIRMED parent / consolidated-subsidiary pairs (consolidated_pairs.py).
+# For each pair (or chain of pairs) only the HIGHER-RANKED member present in a pool's ranking
+# stays in the deliverable lists (top-20 / top-100). Order of source_a / source_b is free.
+# valid_from / valid_to (YYYY-MM-DD, inclusive, optional): the row applies only to runs and
+# backtest anchors inside that window. A row with neither date applies at every date.
+# Add a row only after a person has checked the ownership; candidates come from
+# ConsolidatedPairCandidates_<date>.csv. Do not use the hash character inside a field.
+source_a,source_b,valid_from,valid_to,relation,confirmed_by,confirmed_on,note
+192080.KS,DDI,,,parent/subsidiary,Stefán (approved collapsing this pair 2026-12-15),2026-12-15,DoubleUGames owns about two thirds of DoubleDown Interactive and consolidates it. Revenue signal flagged it on the 2026-12-15 panel (share 0.69 cv 0.064 YoY corr 0.80; parent NCI implies 65 pct ownership). Undated pending a checked control date.

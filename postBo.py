@@ -122,6 +122,128 @@ def _one_mean_score(df, source, col):
         return None
 
 
+def _pool_of_sources(general_scores, carve):
+    """{source: the ONE pool label that scores it} -- 'general', then each carve-out cohort.
+
+    Used to STAMP the pool on charges that are raised once per name over the union of every
+    pool (forensic gap, negative equity), so the evidence CSV's per-(pool, source) totals
+    reconcile with the score.  The carve is a strict partition today; if it ever stops being
+    one, the FIRST pool wins and the name is still charged once.
+    """
+    out = {}
+    try:
+        for s in list(general_scores['source']):
+            out.setdefault(s, 'general')
+        if carve is not None:
+            for lab, cs in (carve.get('cohorts') or {}).items():
+                for s in list(cs['source']):
+                    out.setdefault(s, lab)
+    except Exception:
+        pass
+    return out
+
+
+#  ---- NEGATIVE EQUITY IS A SCORED PENALTY (Stefán, 2026-12-15) ------------------------------
+#  `moatIdentifier` flags book equity <= 0 in its window, but moatScore is merged AFTER the
+#  ranking, so the flag reached the deck and never the rank (PBYI sat at #7 carrying it).  It
+#  now charges the ad-hoc bucket, from the SAME window helper the moat note reads, so the deck
+#  note and the charge cannot disagree.
+#
+#  THE WINDOW is the moat's: the newest 20 QUARTERS (5 years), scaled to rows-per-year.
+#  THE AMOUNT, in bucket points (1 point = -0.01 AggScore):
+#      points = BASE + PER_SHARE * (periods <= 0 / measured periods) + NEWEST * [newest <= 0]
+#  BASE 5 (-0.05): ANY insolvent period in five years costs more than DDI's growth charge
+#    (-0.04, two places), the largest single data-gap charge in routine use; one period is
+#    already a statement about the balance sheet, not a data gap.
+#  PER_SHARE 10: scaled by how much of the window was insolvent -- an all-insolvent window
+#    adds -0.10.
+#  NEWEST 10: insolvent TODAY adds -0.10 on top.
+#  So the range is -0.05 (one old quarter) to -0.25 (insolvent throughout and now).  -0.25 is
+#  ~18 top-20 neighbour gaps (median 0.0135 on 12-15) and ~65% of the median-to-#20 distance:
+#  a currently insolvent name needs a very large lead to stay on the shortlist, but it is a
+#  soft veto, not an ejection.  Strict by Stefán's standing rule ("I'm more afraid of the
+#  filter being too soft").  The measured effect on the 12-15 run is in the report.
+NEG_EQUITY_WINDOW_QUARTERS = 20
+NEG_EQUITY_BASE_POINTS = 5.0
+NEG_EQUITY_SHARE_POINTS = 10.0
+NEG_EQUITY_NEWEST_POINTS = 10.0
+CHECK_NEGATIVE_EQUITY = 'solvency:negative_equity'
+
+
+def negative_equity_window(cdx_newest_first, n):
+    """What the moat window says about book equity: (n_nonpos, n_measured, newest_nonpos,
+    nonpos_dates).  `cdx_newest_first` is ONE source's rows, newest first; `n` the window in
+    ROWS.  NaN equity is neither positive nor counted as measured; a NaN newest row is not
+    'insolvent today' (absence is not insolvency)."""
+    eq = pd.to_numeric(cdx_newest_first['totalStockholdersEquity'], errors='coerce').head(n)
+    nonpos = (eq <= 0)
+    dates = (cdx_newest_first['date'].head(n)[nonpos.values]
+             if 'date' in cdx_newest_first.columns else pd.Series(dtype=object))
+    return (int(nonpos.sum()), int(eq.notna().sum()),
+            bool(len(eq) and eq.iloc[0] <= 0), dates)
+
+
+def negative_equity_points(n_nonpos, n_measured, newest_nonpos):
+    """Bucket points for the window (0.0 when no period was <= 0).  Monotone: never falls as
+    more periods are insolvent or when the newest one is."""
+    if n_nonpos <= 0 or n_measured <= 0:
+        return 0.0
+    share = min(1.0, float(n_nonpos) / float(n_measured))
+    return (NEG_EQUITY_BASE_POINTS + NEG_EQUITY_SHARE_POINTS * share
+            + (NEG_EQUITY_NEWEST_POINTS if newest_nonpos else 0.0))
+
+
+def contribute_negative_equity_points(cdx_df, pool_of, penalty_book, freq_map=None,
+                                      verbose=True):
+    """Charge every scored name whose moat window shows book equity <= 0.  ONE charge per
+    name, pool stamped from `pool_of`.  BUFFERED and committed only after the loop, so a raise
+    leaves the book untouched (the caller declares the check unmeasured).  Returns the
+    per-name frame of charged names."""
+    cols = ['source', 'pool', 'n_nonpos', 'n_measured', 'newest_nonpos', 'points']
+    if penalty_book is None or cdx_df is None or not len(cdx_df) or not pool_of:
+        return pd.DataFrame(columns=cols)
+    if freq_map is None:
+        freq_map = rp.frequency_by_source(cdx_df)
+    sub_all = cdx_df[cdx_df['source'].isin(set(pool_of))]
+    pending, rows, failed = [], [], []
+    for symb, g in sub_all.groupby('source', sort=False):
+        #  PER-NAME CONTAINMENT, as in `moatIdentifier`: an unparseable date costs THIS name's
+        #  judgement (declared below), never the other names' charges.
+        try:
+            g = rp.to_newest_first(g, rp.ON_BAD_DATE_RAISE)
+            n = rp.scale_window(NEG_EQUITY_WINDOW_QUARTERS, rp.rows_per_year(freq_map, symb))
+            k, m, newest, dates = negative_equity_window(g, n)
+        except Exception as _e:
+            failed.append('%s (%s)' % (symb, type(_e).__name__))
+            continue
+        pts = negative_equity_points(k, m, newest)
+        if pts <= 0:
+            continue
+        why = ('book equity <= 0 in %d of %d measured period(s) of the %d-period moat window '
+               '(latest %s)%s -- insolvency on the balance sheet, charged %.2f point(s)'
+               % (k, m, n, pd.Timestamp(dates.iloc[0]).strftime('%Y-%m-%d') if len(dates)
+                  else '?', '; NEGATIVE IN THE NEWEST PERIOD' if newest else '', pts))
+        pending.append((symb, why, pts, pool_of.get(symb)))
+        rows.append({'source': symb, 'pool': pool_of.get(symb), 'n_nonpos': k,
+                     'n_measured': m, 'newest_nonpos': newest, 'points': pts})
+    for symb, why, pts, pool in pending:
+        penalty_book.add(symb, CHECK_NEGATIVE_EQUITY, why, pts, pool=pool)
+    if failed:
+        penalty_book.declare_unmeasured(
+            CHECK_NEGATIVE_EQUITY,
+            'the negative-equity window could not be read for %d name(s), which are NOT '
+            'charged this run: %s' % (len(failed), ', '.join(failed[:20])))
+    out = pd.DataFrame(rows, columns=cols)
+    if verbose:
+        print('NEGATIVE-EQUITY PENALTY: %d of %d scored name(s) charged (%d insolvent in the '
+              'newest period); %.1f points total, worst %.1f = %.2f AggScore.'
+              % (len(out), len(pool_of), int(out['newest_nonpos'].sum()) if len(out) else 0,
+                 float(out['points'].sum()) if len(out) else 0.0,
+                 float(out['points'].max()) if len(out) else 0.0,
+                 -0.01 * float(out['points'].max()) if len(out) else 0.0), flush=True)
+    return out
+
+
 def _resolve_dollarvol_floor(as_of=None, dollarvol_floor='auto'):
     """The $/day floor THIS scoring pass may apply, or None.  See `postBoWrapper`.
 
@@ -629,7 +751,9 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
         if carve is not None:
             for _cs in carve['cohorts'].values():
                 _gap_sources += list(_cs['source'])
-        _gap_df = dm.contribute_forensic_gap_points(cdx_df, _gap_sources, penalty_book)
+        _gap_df = dm.contribute_forensic_gap_points(cdx_df, _gap_sources, penalty_book,
+                                                    pool_of=_pool_of_sources(general_scores,
+                                                                             carve))
     except Exception as _ge:
         print('WARNING: FORENSIC DATA-GAP PENALTY DID NOT RUN -- names whose Beneish '
               'assessment is missing are NOT charged this run (%s: %s)'
@@ -647,6 +771,24 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
                 'the forensic data-gap charge could not be computed this run (%s: %s), so an '
                 'ABSENT Beneish assessment cost nothing -- "charged nothing" here does not mean '
                 '"no gaps found"' % (type(_ge).__name__, _ge))
+
+    #  --- NEGATIVE EQUITY FEEDS THE SAME BUCKET (Stefán, 2026-12-15) -------------------
+    #  The amount and its justification are beside `negative_equity_points`.  Raised ONCE per
+    #  name over the union of every pool, pool stamped, in its OWN `try` for the same reason
+    #  as the forensic gap: a failure degrades to FEWER points and says so, never to a crash.
+    try:
+        contribute_negative_equity_points(cdx_df, _pool_of_sources(general_scores, carve),
+                                          penalty_book)
+    except Exception as _ne:
+        print('WARNING: NEGATIVE-EQUITY PENALTY DID NOT RUN -- insolvent names are NOT charged '
+              'this run (%s: %s)' % (type(_ne).__name__, _ne), file=sys.stderr, flush=True)
+        print('WARNING: NEGATIVE-EQUITY PENALTY DID NOT RUN (%s: %s)'
+              % (type(_ne).__name__, _ne), flush=True)
+        penalty_book.declare_unmeasured(
+            CHECK_NEGATIVE_EQUITY,
+            'the negative-equity charge could not be computed this run (%s: %s), so book '
+            'insolvency cost nothing -- "charged nothing" here does not mean "no insolvent '
+            'names"' % (type(_ne).__name__, _ne))
 
     #  SHIP THE BUCKET AS EVIDENCE, at the repo ROOT (CEO, 2026-08-10 -- the root-level
     #  artifacts travel, `output/` demonstrably did not on the 2026-08-10 run).  Written
@@ -904,6 +1046,47 @@ def _fx_provenance(resdic=None):
         return out
     except Exception as _e:
         return {'state': 'unknown', 'error': '%s: %s' % (type(_e).__name__, _e)}
+
+
+def _code_version(repo_dir=None, run=None):
+    """{'git_commit', 'git_dirty', 'git_error'} for the code that wrote this run.  NEVER raises.
+
+    THE DEFECT THIS CLOSES (2026-12-15).  The 12-15 sidecar carried no code version, so the
+    commit that produced it had to be inferred from traceback line numbers and a start time.
+    `git_dirty` counts TRACKED files only (`--untracked-files=no`): the repo root is full of
+    untracked run outputs, so counting them would read every run as dirty and the flag would
+    say nothing.  No git, no repo or a timeout -> commit and dirty are None and `git_error`
+    says why; "unknown" is never written as "clean".  `run` is injectable for tests.
+    """
+    import os
+    import subprocess
+    out = {'git_commit': None, 'git_dirty': None, 'git_error': None}
+    cwd = repo_dir or os.path.dirname(os.path.abspath(__file__))
+    run = run or subprocess.run
+    try:
+        sha = run(['git', 'rev-parse', 'HEAD'], cwd=cwd, capture_output=True, text=True,
+                  timeout=10)
+        if sha.returncode != 0:
+            out['git_error'] = (sha.stderr or 'git rev-parse failed').strip()[:200]
+            return out
+        out['git_commit'] = sha.stdout.strip()
+        st = run(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=cwd,
+                 capture_output=True, text=True, timeout=30)
+        if st.returncode != 0:
+            out['git_error'] = (st.stderr or 'git status failed').strip()[:200]
+            return out
+        #  UNTRACKED *.py COUNTS AS DIRTY (review F4): a run importing a module that is not in
+        #  the commit is not reproducible from the sha.  Untracked run artifacts (CSV, pickle,
+        #  html) do not count -- the repo root is full of them.
+        un = run(['git', 'ls-files', '--others', '--exclude-standard', '--', '*.py'], cwd=cwd,
+                 capture_output=True, text=True, timeout=30)
+        if un.returncode != 0:
+            out['git_error'] = (un.stderr or 'git ls-files failed').strip()[:200]
+            return out
+        out['git_dirty'] = bool(st.stdout.strip()) or bool(un.stdout.strip())
+    except Exception as _e:
+        out['git_error'] = '%s: %s' % (type(_e).__name__, _e)
+    return out
 
 
 def _veto_provenance(resdic):
@@ -1405,6 +1588,9 @@ def writeResWrapper(resdic):
                       #  (`-loadbometric`).  `panel_loaded_from` None = scored from this fetch.
                       'panel_fetch_date': resdic.get('panel_fetch_date'),
                       'panel_loaded_from': resdic.get('panel_loaded_from'),
+                      #  WHICH CODE WROTE THESE FILES (2026-12-15): commit sha + tracked-file
+                      #  dirty flag, None with a reason when git is unavailable.
+                      'code_version': _code_version(),
                       #  WHICH VETO REGIME PRODUCED THESE FILES (CEO, 2026-08-07).  The
                       #  universe keys above say WHICH NAMES WENT IN; this says which of them
                       #  a gate then removed -- 58.4% of the general pool with the veto on.
@@ -3592,16 +3778,16 @@ def moatIdentifier(symblist, cdx_df, n=20, freq_map=None):
             #  SOLVENCY GATE (2026-11-29): RoE and TL/Equity are undefined on equity <= 0 --
             #  negative over negative passes the RoE bar and a negative TL/E passes the 0.8
             #  bar.  Strict: one such row in the window FAILS the criterion (NaN > 0 is False).
-            _eq = pd.to_numeric(cdx_temp['totalStockholdersEquity'], errors='coerce').head(n)
-            _insolvent = bool((_eq <= 0).any())
+            #  ONE window helper, shared with the scored charge
+            #  (`contribute_negative_equity_points`), so the note and the charge agree.
+            _n_neg, _n_meas, _neg_newest, _neg_dates = negative_equity_window(cdx_temp, n)
+            _insolvent = _n_neg > 0
             #  Not criteria: what the deck's R4 states, as measured on this window.
             tempdf['negativeEquity'] = _insolvent
-            tempdf['negativeEquityNewest'] = bool(len(_eq) and _eq.iloc[0] <= 0)
-            _neg_dates = cdx_temp['date'].head(n)[(_eq <= 0).values]
+            tempdf['negativeEquityNewest'] = _neg_newest
             tempdf['negativeEquityNote'] = (
                 'equity <= 0 in %d of %d periods in the moat window (latest: %s)'
-                % (len(_neg_dates), int(_eq.notna().sum()),
-                   pd.Timestamp(_neg_dates.iloc[0]).strftime('%Y-%m-%d'))
+                % (_n_neg, _n_meas, pd.Timestamp(_neg_dates.iloc[0]).strftime('%Y-%m-%d'))
                 if _insolvent else '')
             tempdf['RoE'] = (np.nan if _insolvent
                              else cdx_temp['returnOnEquity'].head(n).mean()*af-0.15)

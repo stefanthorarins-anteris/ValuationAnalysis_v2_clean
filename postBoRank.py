@@ -399,6 +399,29 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
               'exists for names Stage-2 scored, so there is no measured candidate at rank '
               '101 to promote.', flush=True)
 
+    #  --- CONSOLIDATED PAIRS (consolidated_pairs.py, 2026-12-15) -----------------------
+    #  A parent and its listed, consolidated subsidiary are one business (DoubleUGames /
+    #  DoubleDown).  Detect candidates on this pool and write their evidence; then keep only
+    #  the higher-ranked member of each HUMAN-CONFIRMED pair (ConsolidatedPairsConfirmed.csv).
+    #  AFTER the ladder so a subsidiary survives when its parent was already removed above.
+    #  Shortens the list, never refills it.  Detection + report on live runs only (as_of None).
+    consolidated_dropped, consolidated_candidates = [], None
+    try:
+        import consolidated_pairs as _cp
+        postRank, consolidated_dropped, consolidated_candidates = _cp.run_in_ranking(
+            postRank, cdxtop, names, pool_label, detect=(as_of is None), as_of=as_of)
+        if consolidated_dropped:
+            print('CONSOLIDATED PAIRS [%s]: kept the higher-ranked member of %d confirmed '
+                  'pair(s) -> %s' % (pool_label or 'general', len(consolidated_dropped),
+                                     ['%s (kept %s)' % d for d in consolidated_dropped]),
+                  flush=True)
+    except Exception as _e:
+        _msg = ('!!! CONSOLIDATED-PAIR CHECK DID NOT RUN [%s] -- %s: %s. Confirmed parent/'
+                'subsidiary pairs may BOTH be in this top-N. !!!'
+                % (pool_label or 'general', type(_e).__name__, _e))
+        print(_msg, file=sys.stderr, flush=True)
+        print(_msg, flush=True)
+
     #  THE k PROPERTY, against THIS pool's own panel (E-1 / SQUASH_K).  It runs HERE, and the
     #  position is chosen twice over: it cannot run inside normalizeAndDropNA because the
     #  right-hand side of the inequality is the median-to-rank-20 distance of an AggScore that
@@ -439,6 +462,10 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
                'postScoreMetric_raw': postScoreMetric_raw,
                'psmdf_normalized': psmdf_normalized, 'BoAggCorr': BoAggCorr, 'outlierlist': outlierlist,
                'postRank_predupe': postRank_predupe, 'issuer_dupes_dropped': issuer_dupes_dropped,
+               #  [(dropped, kept_instead)] from the confirmed parent/subsidiary pairs.
+               'consolidated_dropped': consolidated_dropped,
+               #  This pool's candidate pairs with evidence (None if the check did not run).
+               'consolidated_candidates': consolidated_candidates,
                #  The per-name imputation audit for THIS pool (register N-4). `None` when the
                #  diagnostic failed or found no weighted column -- which is why the CSV writer
                #  OMITS the column rather than writing zeros in that case.

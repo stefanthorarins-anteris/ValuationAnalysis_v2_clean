@@ -1022,7 +1022,7 @@ def forensic_gap_points(absent, has_verdict,
 
 
 def contribute_forensic_gap_points(cdx_df, sources, penalty_book, freq_map=None, pool=None,
-                                   verbose=True, sector_map=None):
+                                   verbose=True, sector_map=None, pool_of=None):
     """Charge the ad-hoc bucket for every name whose Beneish assessment could not be made.
 
     Returns the per-source gap frame (source, n_absent, absent, has_verdict, points, reason)
@@ -1113,8 +1113,16 @@ def contribute_forensic_gap_points(cdx_df, sources, penalty_book, freq_map=None,
                              'the Beneish M-score could not be formed for this name, so the '
                              'manipulation assessment is ABSENT -- not clean: %s' % reason),
                             pts))
+    #  THE POOL IS STAMPED PER NAME (fix 2026-12-15).  `pool_of` maps each source to the ONE
+    #  pool that scores it; the charge is still raised ONCE per name, so nothing is double-
+    #  counted -- but the evidence CSV's per-(pool, source) totals now reconcile with the score.
+    #  On the 12-15 run all 611 gap rows had a blank pool: 22 general top-100 names carried
+    #  blank-pool rows, 9 of them split across 'general' and '' (192080.KS: 4 + 2 points
+    #  against -0.06 scored).
+    #  A name absent from the map falls back to `pool` (the old behaviour).
+    _pool_of = pool_of or {}
     for symbol, check, why, pts in pending:
-        penalty_book.add(symbol, check, why, pts, pool=pool)
+        penalty_book.add(symbol, check, why, pts, pool=_pool_of.get(symbol, pool))
     #  THE EXEMPTION IS DECLARED, NOT SILENT (review H-2).  A name that is not charged and not
     #  named reads as a name with no data gap; these have one and it does not count against
     #  them.  Zero points, so it rides the CSV's NOT_MEASURED section beside the veto's.

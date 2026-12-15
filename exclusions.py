@@ -108,7 +108,7 @@ import csv
 import hashlib
 import os
 from collections import namedtuple
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 DATE_FMT = '%Y-%m-%d'
 
@@ -154,6 +154,20 @@ CATEGORIES = {
     #  is a policy change to the number of names fetched per run and it is the CEO's to make,
     #  not something to slip in beside a mechanism.  RAISED, NOT TAKEN. ***
     'transient_fetch': (14, 'says almost nothing about the name: expire fast'),
+    #  THE DETERMINISTIC HALF OF THE OLD `transient_fetch` (2026-12-15, Stefán's call).  FMP
+    #  answered HTTP 200 and the payload failed a CONTENT gate: no usable price
+    #  (`checkIfValidFS` -> pricefail), an empty statement (emptyfail) or a stale/missing
+    #  current year (datefail).  On the 12-15 run that was 290 of 297 "transient" names, and
+    #  216 of the 247 that overlap August had failed then too -- it is a coverage fact about
+    #  the vendor's data for the name, not a bad night.  90 days, i.e. the quarterly cadence
+    #  at which a vendor filing can change; longer would buy nothing, because
+    #  `BLANKET_RETEST_DAYS` re-probes every machine entry at 90 days regardless.  It stays IN
+    #  the rotation, so ~1/`RETEST_SLOTS` of the cohort is still re-tried every run.
+    'vendor_data_gap': (90, 'HTTP 200 but unusable content; persists across runs: re-test '
+                            'quarterly'),
+    #  OUR CODE RAISED on this name's payload (the per-ticker guard).  Kept SHORT on purpose:
+    #  the fix is a code change, and a long life would hide a fixed name for a quarter.
+    'parse_error': (14, 'our parser raised: re-test soon, the fix is a code change'),
     #  The CEO's own hand-added names.  A year, not forever, so a judgement made once is
     #  re-made deliberately rather than inherited silently -- which is how the 2023 list
     #  came to be applied in 2026.
@@ -648,31 +662,114 @@ def merge_entries(existing, new):
         out = [p for p in out
                if not (p.status != 'live' and (p.ticker, p.category) == key
                        and p.evidence == 'run-observed')]
+        #  A FRESH FETCH-FAILURE OBSERVATION SUPERSEDES THE MACHINE'S OLDER ONE IN ANOTHER
+        #  FETCH-FAILURE CATEGORY (2026-12-15).  Without this, a name live as `transient_fetch`
+        #  and re-observed as `vendor_data_gap` would carry two live entries, and deleting one
+        #  would appear to do nothing.  MACHINE entries only (`run-observed`): a hand-edited
+        #  line is never superseded, whatever its category.
+        if e.evidence == 'run-observed' and e.category in FETCH_FAILURE_CATEGORIES:
+            _gone = {(p.ticker, p.category) for p in out
+                     if p.status == 'live' and p.ticker == e.ticker
+                     and p.evidence == 'run-observed' and p.category != e.category
+                     and p.category in FETCH_FAILURE_CATEGORIES}
+            #  NEVER SHORTEN AN EXCLUSION (review F3).  A one-night HTTP failure (14 days) must not
+            #  replace a `short_history` computed retry date or a 90-day `vendor_data_gap`.  So
+            #  the fresh observation supersedes only when it lives at least as long as every
+            #  entry it would replace; otherwise the longer entry stands and the new one is
+            #  dropped (it says less, for less time).
+            if _gone:
+                _new_exp = _expiry_key(e.expires)
+                if any(_expiry_key(p.expires) > _new_exp for p in out
+                       if p.status == 'live' and (p.ticker, p.category) in _gone
+                       and p.evidence == 'run-observed'):
+                    continue
+                out = [p for p in out
+                       if not (p.status == 'live' and (p.ticker, p.category) in _gone
+                               and p.evidence == 'run-observed')]
+                live_keys -= _gone
         out.append(e)
         live_keys.add(key)
     return out
 
 
-def propose_from_run(tickersfailed, lenfail, added=None, lenfail_periods=None):
+def _expiry_key(expires):
+    """Sortable expiry: a blank (never-expiring) or unparseable date sorts LAST, so it is never
+    treated as shorter than anything."""
+    try:
+        return datetime.strptime(str(expires).strip(), DATE_FMT).date()
+    except (TypeError, ValueError):
+        return date.max
+
+
+#  The machine-observed FETCH-FAILURE categories.  One run's observation of a name SUPERSEDES
+#  an earlier machine observation of it in another of these (see `merge_entries`): a name
+#  that was `transient_fetch` in August and is a `vendor_data_gap` tonight is one fact that
+#  changed, not two live reasons to exclude it.
+FETCH_FAILURE_CATEGORIES = frozenset(['short_history', 'transient_fetch', 'vendor_data_gap',
+                                      'parse_error'])
+
+#  Fail bucket -> (category, reason).  Checked in this order; `lenfail` is handled above it.
+_FAIL_BUCKET_CATEGORY = (
+    ('pricefail', 'vendor_data_gap',
+     'HTTP 200 but no usable price in the statements (checkIfValidFS) on this run'),
+    ('emptyfail', 'vendor_data_gap', 'HTTP 200 but an empty statement payload on this run'),
+    ('datefail', 'vendor_data_gap',
+     'HTTP 200 but no current-year statement (date gate) on this run'),
+    ('parsefail', 'parse_error', 'our parser raised on this payload on this run'),
+)
+
+
+def propose_from_run(tickersfailed, lenfail, added=None, lenfail_periods=None,
+                     pricefail=None, emptyfail=None, datefail=None, parsefail=None,
+                     malformedfail=None):
     """The RUN's own observations, as dated entries -- the replacement for
 
         newmanelimtckrs = manualelimtickers + (tickersfailed - lenfail)
 
     The subtraction is GONE and its motive is served by the expiry instead:
       * `lenfail` (failed the history-length gate)  -> `short_history`,   90 days
+      * `pricefail` / `emptyfail` / `datefail`      -> `vendor_data_gap`, 90 days
+      * `parsefail` (our parser raised)             -> `parse_error`,     14 days
       * every other fetch failure                   -> `transient_fetch`, 14 days
     so a short-history name is now RECORDED (with the reason that it was short) and ages off
     on the quarterly cadence at which the answer can actually change, rather than being
     omitted so that nothing remembers why it keeps failing.
+
+    `transient_fetch` IS NOW WHAT ITS NAME SAYS (2026-12-15): the residue after the named
+    buckets, i.e. an HTTP failcode or a failed request -- `getFsData_fmp` records those in
+    `tickersfailed` and in no bucket.  It used to take every non-length failure, so 290 of
+    the 12-15 run's 297 "transient" names were deterministic content gaps re-fetched every
+    two weeks.  A caller that passes no buckets gets the old two-way split.
+
+    `malformedfail` -- the `emptyfail` names whose HTTP-200 body was MALFORMED (not JSON, no
+    `date`, an unparseable date) rather than empty.  That can be a one-night vendor error page,
+    so those stay `transient_fetch`: a bad night must not become a 90-day exclusion.
     """
     added = added or datetime.today().date()
     lenset = {str(t) for t in (lenfail or [])}
     periods = {str(k): v for k, v in (lenfail_periods or {}).items()}
+    buckets = {'pricefail': pricefail, 'emptyfail': emptyfail, 'datefail': datefail,
+               'parsefail': parsefail}
+    bucket_sets = [({str(t) for t in (buckets[b] or [])}, cat, why)
+                   for b, cat, why in _FAIL_BUCKET_CATEGORY]
+    malformed = {str(t) for t in (malformedfail or [])}
+    any_bucket = any(buckets.values())
     out = []
     for t in sorted({str(x) for x in (tickersfailed or [])}):
-        cat = 'short_history' if t in lenset else 'transient_fetch'
-        reason = ('failed the history-length gate on this run'
-                  if cat == 'short_history' else 'fetch failed on this run')
+        if t in lenset:
+            cat, reason = 'short_history', 'failed the history-length gate on this run'
+        elif t in malformed:
+            cat, reason = 'transient_fetch', ('HTTP 200 but a malformed body (not JSON / no '
+                                              'date) on this run -- possibly a vendor error page')
+        else:
+            #  "HTTP/request failure" is only KNOWN when the buckets were passed: then a name in
+            #  none of them is exactly an HTTP failcode or a failed request.
+            cat, reason = 'transient_fetch', ('fetch failed on this run (HTTP/request failure)'
+                                              if any_bucket else 'fetch failed on this run')
+            for members, bcat, bwhy in bucket_sets:
+                if t in members:
+                    cat, reason = bcat, bwhy
+                    break
         exp = default_expiry(cat, added)
         #  A COMPUTED RETRY DATE WHERE ONE EXISTS (CEO refinement, 2026-08-24).  A name that
         #  failed the length gate holding `n` of HISTORY_GATE_PERIODS needs `gate - n` more

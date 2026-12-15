@@ -716,14 +716,23 @@ def net_debt_three_branch(df, rpy=rp.DEFAULT_ROWS_PER_YEAR,
     return out
 
 
-#maybe check if denom is 0?
 def calc_simpleRatio(df,strUp,strDn):
-#    res = pd.DataFrame()
-#    res[resultString] = df[strUp] / df[strDn]
+    """Stage-1 ratio `strUp / strDn`, as a list positionally aligned to `df`.
+
+    NUMERIC, AND A ZERO DENOMINATOR IS NaN (fix 2026-12-15).  Both operands are coerced with
+    `to_numeric` first: on an OBJECT-dtype column holding a Python int 0 the bare division
+    raised ZeroDivisionError and the per-ticker guard skipped the whole name (ALNEV.PA on the
+    2026-12-15 fetch).  On a float column the same division gave +/-inf, and inf PASSES every
+    `> 0` criterion, so a vendor zero became a pass.  A ratio over nothing is undefined, so
+    +/-inf is mapped to NaN -- the pipeline's 'not computable' -- like every guarded ratio.
+    """
+    up = pd.to_numeric(df[strUp], errors='coerce').astype('float64')
     if strDn == 'Identity':
-        tmpres = df[strUp]
+        tmpres = up
     else:
-        tmpres = df[strUp]/df[strDn]
+        dn = pd.to_numeric(df[strDn], errors='coerce').astype('float64')
+        with np.errstate(divide='ignore', invalid='ignore'):
+            tmpres = (up / dn).replace([np.inf, -np.inf], np.nan)
 
     return tmpres.tolist()
 #    return res

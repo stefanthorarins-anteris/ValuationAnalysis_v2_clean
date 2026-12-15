@@ -76,6 +76,7 @@ def get_fundamentals_fmp(Tickers_df, cdx_df, BoMetric_df, baseurl,
     # incidence of the risky path was unobservable.  Tonight it becomes a printed number.
     joinfallback = []
     emptyfail = []
+    malformedfail = []   # the subset of emptyfail whose HTTP-200 body was malformed, not empty
     hasCurrentYear = []
     # REPORTING-FREQUENCY CONFLICTS, accumulated across every ticker (fix, 2026-07-31).
     # A first-class completeness artifact like the fail buckets above: it is the run's only
@@ -87,6 +88,10 @@ def get_fundamentals_fmp(Tickers_df, cdx_df, BoMetric_df, baseurl,
     # that never had the data, and the whole point of an ABSTENTION is that it is a different
     # statement from a low score.  Written to the run's evidence CSV below.
     sanity_refusals = []
+    #  {ticker: (median, count)} of the share-count WITNESS as the fetch saw it -- on the whole
+    #  history, before `data_quality` prunes it.  Saved with the panel so a replay reads the
+    #  same witness (nan_policy.SHARE_COUNT_WITNESS_STATS_KEY).
+    witness_stats = {}
     quarter_collisions = []   # (ticker, rows re-snapped, rows dropped) -- resolve_quarter_collisions
     cntr = 0
     Tickers_df = Tickers_df.iloc[startindex: ,:]
@@ -125,7 +130,8 @@ def get_fundamentals_fmp(Tickers_df, cdx_df, BoMetric_df, baseurl,
             with gdg.raise_on_breaker():   # only the fetch loop stops the run on a trip
                 km, fr, inc, bs, cf, tickersfailed, lenfail, datefail, emptyfail = getFsData_fmp(ticker, period, limit,baseurl,
                                                                                                  api_key, compyear, tickersfailed,
-                                                                                                 lenfail, datefail,emptyfail)
+                                                                                                 lenfail, datefail,emptyfail,
+                                                                                                 malformedfail=malformedfail)
         except gdg.FMPRateLimitStop:
             # Sustained FMP throttling: stop the fetch now.  The blocked ticker was not
             # fetched, so the resume index is its own position (1-based in the message).
@@ -204,6 +210,7 @@ def get_fundamentals_fmp(Tickers_df, cdx_df, BoMetric_df, baseurl,
                     #  FULLY GUARDED.  A sanity check must never cost a 12-hour fetch: on any
                     #  failure the ticker keeps its raw values and the run continues, loudly.
                     try:
+                        witness_stats[ticker] = npol.share_count_witness_stats(tempfund)
                         tempfund, _sanity_rep = npol.refuse_impossible_cells(
                             tempfund, verbose=False)
                         #  THE PRIMARY REPORT IS BANKED FIRST (review F-3, 2026-09-07).  It used
@@ -409,9 +416,11 @@ def get_fundamentals_fmp(Tickers_df, cdx_df, BoMetric_df, baseurl,
     resfunddic = {'BoMetric_df':BoMetric_df,
                   'cdx_df': cdx_df, 'tickersfailed': tickersfailed, 'lenfail': lenfail, 'pricefail': pricefail,
                   'datefail': datefail, 'emptyfail': emptyfail, 'parsefail': parsefail,
+                  'malformedfail': malformedfail,
                   'cind': resume_at, 'rate_limit_stop': None, 'hasCurrentYear': hasCurrentYear,
                   'freqConflicts': freq_conflicts, 'joinFallback': joinfallback,
                   'inputSanityRefusals': _sanity_df,
+                  npol.SHARE_COUNT_WITNESS_STATS_KEY: witness_stats,
                   'quarterCollisions': quarter_collisions,
                   'panel_fetch_date': datetime.today().strftime('%Y-%m-%d')}
     return resfunddic
@@ -1132,6 +1141,55 @@ def _restamp_like_fetch(pre, post, rpy, row_dropped):
     return out, extra
 
 
+def _splice_rebuilt_stage1(bm, new_bm, touched):
+    """`bm` with each touched source's rows replaced by its rebuilt rows.  UNTOUCHED ROWS KEEP
+    THEIR INDEX LABELS AND POSITIONS (fix 2026-12-15): the old splice concatenated with
+    `ignore_index` and then `reset_index`, so every untouched Stage-1 row was relabelled.
+
+    A rebuilt source with the SAME row count as before (the normal case:
+    `_keep_saved_stage1_rows` keeps the saved count) is written IN PLACE, onto its old labels.
+    One whose count changed (a dropped quarter collision) keeps its old labels for as many
+    rows as it still has and takes fresh labels past the frame's maximum for any extra; the
+    source block then sits where the source first appeared, as before.
+    """
+    rebuilt = gdg.forceNumOnDf(pd.concat(new_bm, ignore_index=True))
+    bm = bm.copy()
+    if not bm.index.is_unique:
+        bm = bm.reset_index(drop=True)
+    pieces, in_place = [], True
+    _next = (int(bm.index.max()) + 1 if len(bm) and pd.api.types.is_integer_dtype(bm.index)
+             else len(bm))
+    for src, r in rebuilt.groupby('source', sort=False):
+        old_idx = bm.index[bm['source'] == src]
+        r = r.reindex(columns=bm.columns)
+        if len(r) == len(old_idx):
+            r.index = old_idx
+        else:
+            in_place = False
+            extra = max(0, len(r) - len(old_idx))
+            r.index = list(old_idx[:len(r)]) + list(range(_next, _next + extra))
+            _next += extra
+        pieces.append(r)
+    #  A TOUCHED SOURCE WHOSE REBUILD IS EMPTY (review F2: `_keep_saved_stage1_rows` returns 0
+    #  rows when its collision drops eat every Stage-1 row) is absent from `rebuilt`, so the
+    #  in-place branch would keep its STALE saved rows.  Such a splice is not in place: the
+    #  general branch below drops every touched source's saved rows, as the old code did.
+    if set(touched) - set(rebuilt['source'] if len(rebuilt) else []):
+        in_place = False
+    if in_place:
+        #  Same labels, same positions: drop the old rows, concat the rebuilt ones (dtypes unify
+        #  exactly as the old concat did), and put every row back where it was.
+        _idx = [i for r in pieces for i in r.index]
+        return pd.concat([bm.drop(index=_idx)] + pieces).reindex(bm.index)
+    order = {s: i for i, s in enumerate(pd.unique(bm['source']))}
+    pos = pd.Series(np.arange(len(bm)), index=bm.index)
+    out = pd.concat([bm[~bm['source'].isin(touched)]] + pieces)
+    #  Sort by (source's first appearance, then original position; new rows last in-source).
+    _p = pos.reindex(out.index).fillna(len(bm)).values
+    _o = out['source'].map(order).fillna(len(order)).values
+    return out.iloc[np.lexsort((_p, _o))]
+
+
 def sanitize_loaded_panel(dmdic, verbose=True):
     """Apply the fetch-time ingest hygiene to a SAVED panel (the `-loadbometric` path).
 
@@ -1194,8 +1252,27 @@ def sanitize_loaded_panel(dmdic, verbose=True):
         prior.loc[prior['source'].isin(rekey), 'occ'] = 0
 
     #  2. REFUSAL on the whole panel (idempotent: an already-refused cell cannot fire again)
+    #  THE SHARE-COUNT WITNESS IS THE FETCH'S, NOT THE PRUNED PANEL'S (fix 2026-12-15).  At
+    #  fetch the price-scale witness measured each row against the ticker's median over its
+    #  WHOLE history; `data_quality` has since deleted a prefix of some histories, so the
+    #  median re-derived here differs and the replay refused cells the fetch accepted (MTVA 8
+    #  dates, PTAL.L 2017-10-01 on the 12-15 panel).  Three cases:
+    #    * the panel carries the fetch's medians -> use them (panels fetched after this fix);
+    #    * it does not, but it PROVES the witness ran at fetch (the refusal report has the
+    #      `level` column, added with the armed band on 2026-09-07) -> skip the witnessed band
+    #      only; the fetch already applied it on the full history, and the floor still runs;
+    #    * neither (older panels) -> the rule postdates the fetch, so run it in full: strict.
+    #  Read from the RAW saved report, not from `prior`: `prior` defaults to an empty frame
+    #  built from today's columns (which include `level`), so a panel with no report -- or a
+    #  None one -- would otherwise "prove" the witness ran and skip it.
+    _wstats = dmdic.get(npol.SHARE_COUNT_WITNESS_STATS_KEY)
+    _raw_rep = dmdic.get('inputSanityRefusals')
+    _witness_ran = ((isinstance(_raw_rep, pd.DataFrame) and 'level' in _raw_rep.columns)
+                    or npol.SANITY_REFUSAL_LEVEL_COLUMN in cdx.columns)
+    _w_kw = ({'witness_stats': _wstats} if _wstats
+             else {'witness_available': not _witness_ran})
     cdx_pre = cdx
-    cdx, rep = npol.refuse_impossible_cells(cdx, verbose=False)
+    cdx, rep = npol.refuse_impossible_cells(cdx, verbose=False, **_w_kw)
     refused_src = set(rep['source'].astype(str)) if len(rep) else set()
     touched = set(replaced) | refused_src
 
@@ -1229,11 +1306,7 @@ def sanitize_loaded_panel(dmdic, verbose=True):
         cdx = pd.concat([cdx[~cdx['source'].isin(touched)]] + new_cdx)
         cdx = cdx.iloc[np.argsort(pos.loc[cdx.index].values, kind='stable')]
         if bm is not None:
-            order = {s: i for i, s in enumerate(pd.unique(bm['source']))}
-            rebuilt = gdg.forceNumOnDf(pd.concat(new_bm, ignore_index=True))
-            bm = pd.concat([bm[~bm['source'].isin(touched)], rebuilt], ignore_index=True)
-            bm = bm.iloc[np.argsort(bm['source'].map(order).fillna(len(order)).values,
-                                    kind='stable')].reset_index(drop=True)
+            bm = _splice_rebuilt_stage1(bm, new_bm, touched)
     new_rep = (pd.concat(reps, ignore_index=True) if reps
                else pd.DataFrame([], columns=npol._SANITY_REPORT_COLS))
     out = dict(dmdic)
@@ -1353,7 +1426,7 @@ def stamp_frequency_and_graham(tempfund, conflicts=None):
     return stamp_graham_and_epsTTM(tempfund, rp.rows_per_year(_freq_t))
 
 def getFsData_fmp(ticker, period, limit, baseurl, api_key,compyear, tickersfailed, lenfail,datefail,emptyfail,
-                  dead_path=False, http_get=None):
+                  dead_path=False, http_get=None, malformedfail=None):
     """Fetch the 5 statement endpoints for one ticker and apply the gates.
 
     dead_path : forwarded to testForAPIFaults_fmp -- on the DELISTED-ENTITY
@@ -1386,6 +1459,10 @@ def getFsData_fmp(ticker, period, limit, baseurl, api_key,compyear, tickersfaile
             lenfail.append(ticker)
         elif whyfail == 'emptyfail':
             emptyfail.append(ticker)
+            #  ALSO recorded when the body was MALFORMED rather than empty (see failTests), so
+            #  the exclusion list treats it as transient, not as a 90-day vendor data gap.
+            if malformedfail is not None and outdic.get('malformed_body'):
+                malformedfail.append(ticker)
         km, fr, inc, bs, cf = -37707, -1, -1, -1, -1
     else:
         km = outdic['km'] #pd.DataFrame.from_dict(resp_km.json())

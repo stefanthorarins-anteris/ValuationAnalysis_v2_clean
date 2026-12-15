@@ -39,6 +39,41 @@ def _live_records(live_symbols):
     return [{"symbol": s} for s in live_symbols]
 
 
+def non_common_registry_symbols(registry):
+    """{symbol: rule} for every delisted-registry line that is NOT a common share -- preferred
+    series, notes, warrants, rights, units -- by THE LIVE UNIVERSE'S OWN RULE,
+    `getData_gen.filter_non_common_instruments`, fed the registry's `companyName`.
+
+    THE HOLE THIS CLOSES (2026-12-15).  The live universe passes that filter before a single
+    statement is fetched, so the 12-15 panel holds ZERO `-P*` lines.  The DEAD side of a PIT
+    universe never did: registry entities went straight into `build_universe`, and FMP's
+    delisted list carries every redeemed preferred and matured note.  That is how CMRE-PE
+    (Costamare's Series E preferred, redeemed 2024) reached the 2022 backtest top-20, beside
+    DLNG-PB, L-PB.TO, BPOPN (a trust preferred) and OXSQZ (a baby bond) in other windows.
+    Same rule as live, not a wider one: a backtest that admits instruments the live run
+    refuses is grading a different universe.  Silent and CSV-free (`log_csv=False`): this
+    runs once per anchor and must not overwrite the live run's ExcludedShareClasses file.
+    """
+    if registry is None or 'symbol' not in getattr(registry, 'columns', []) or not len(registry):
+        return {}
+    import getData_gen as _gdg      # lazy: this module stays importable without the fetcher
+    df = pd.DataFrame({'symbol': registry['symbol'].astype(str).values,
+                       'name': (registry['companyName'].fillna('').astype(str).values
+                                if 'companyName' in registry.columns else '')})
+    df = df.drop_duplicates('symbol').reset_index(drop=True)
+    kept = set(_gdg.filter_non_common_instruments(df, verbose=False, log_csv=False)['symbol'])
+    out = {}
+    for sym, name in zip(df['symbol'], df['name']):
+        if sym in kept:
+            continue
+        tag = _gdg._non_common_name_tag(name)
+        out[sym] = ('name:' + tag if tag
+                    else 'preferred-suffix'
+                    if _gdg._PREFERRED_SUFFIX_RE.search(_gdg._sym_base(sym))
+                    else 'symbol-extension')
+    return out
+
+
 def build_universe(live_symbols, registry=None, as_of=None, exchange_filter=None):
     """Return the set of entity_ids in the universe as-of `as_of`.
 
@@ -71,6 +106,8 @@ def build_universe(live_symbols, registry=None, as_of=None, exchange_filter=None
     # (1) delisted-registry entities alive at D: RETAIN delisted-later survivors,
     #     DROP names dead-before-D or not-yet-IPO'd at D (alive_as_of predicate).
     reg_by_eid = {}
+    #  Non-common registry lines never enter (see `non_common_registry_symbols`).
+    _non_common = non_common_registry_symbols(registry) if registry is not None else {}
     if registry is not None and "entity_id" in registry.columns:
         reg = registry.copy()
         for col in ("ipoDate", "delistedDate"):
@@ -80,6 +117,8 @@ def build_universe(live_symbols, registry=None, as_of=None, exchange_filter=None
             ent = row.to_dict()
             reg_by_eid[ent["entity_id"]] = ent
             if exchange_filter is not None and ent.get("exchange") not in exchange_filter:
+                continue
+            if str(ent.get("symbol")) in _non_common:
                 continue
             if eid.alive_as_of(ent, D):
                 members.add(ent["entity_id"])

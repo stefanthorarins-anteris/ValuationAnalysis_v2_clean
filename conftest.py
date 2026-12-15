@@ -238,6 +238,7 @@ _EVIDENCE_GLOBS = (
     'AdHocPenaltyBucket_*.csv',
     'AggScoreTop*.csv',
     'CohortMetricStats*.csv',
+    'ConsolidatedPairCandidates_*.csv',
     'CurrencyExclusionStatus_*.csv',
     'CurrencyFloorFlips_*.csv',
     'DedupSurvivorReport_*.csv',

@@ -530,7 +530,7 @@ def filter_invalid_data(cdx_df, price_col='price', mcap_col='marketCap',
               'will skip on every refused row. The stamp was lost upstream.'
               % (len(sanity_refusals), npol.SANITY_REFUSED_COLUMN), flush=True)
     if not _restore and npol.SANITY_REFUSED_COLUMN in df.columns:
-        _stamped = int(df[npol.SANITY_REFUSED_COLUMN].astype(str).str.len().gt(0).sum())
+        _stamped = int(df[npol.SANITY_REFUSED_COLUMN].map(npol.refused_stamp).str.len().gt(0).sum())
         if _stamped and verbose:
             #  LOUD, NEVER SILENT.  "no refusals happened" and "the report was not passed to
             #  me" are different statements about the data and must never print the same.
@@ -561,7 +561,7 @@ def filter_invalid_data(cdx_df, price_col='price', mcap_col='marketCap',
         _occ_seen[_k] = _occ_seen.get(_k, -1) + 1
         _rest = _restore.get(_k + (_occ_seen[_k],)) if _restore else None
         if _rest:
-            _stamped = {t for t in str(row.get(npol.SANITY_REFUSED_COLUMN, '') or '').split(
+            _stamped = {t for t in npol.refused_stamp(row.get(npol.SANITY_REFUSED_COLUMN, '')).split(
                 npol._SANITY_REFUSED_SEP) if t}
             _rest = {k: v for k, v in _rest.items() if k in _stamped} if _stamped else {}
         if _rest:
@@ -664,7 +664,7 @@ def filter_invalid_data(cdx_df, price_col='price', mcap_col='marketCap',
                     'date': date,
                     'price': row.get(price_col, np.nan),
                     'marketCap': row.get(mcap_col, np.nan),
-                    'refused_fields': str(row.get(npol.SANITY_REFUSED_COLUMN, '') or ''),
+                    'refused_fields': npol.refused_stamp(row.get(npol.SANITY_REFUSED_COLUMN, '')),
                     'removal_reason': f"data_before_corruption (corruption at {corruption_date.date()})",
                 })
     
@@ -689,7 +689,7 @@ def filter_invalid_data(cdx_df, price_col='price', mcap_col='marketCap',
                         'date': row.get('date', None),
                         'price': row.get(price_col, np.nan),
                         'marketCap': row.get(mcap_col, np.nan),
-                        'refused_fields': str(row.get(npol.SANITY_REFUSED_COLUMN, '') or ''),
+                        'refused_fields': npol.refused_stamp(row.get(npol.SANITY_REFUSED_COLUMN, '')),
                         'removal_reason': f"insufficient_data_after_corruption (<{min_periods_required} periods)",
                     })
         
@@ -761,7 +761,7 @@ def filter_invalid_data(cdx_df, price_col='price', mcap_col='marketCap',
                     'date': _row.get('date', None),
                     'price': _row.get(price_col, np.nan),
                     'marketCap': _row.get(mcap_col, np.nan),
-                    'refused_fields': str(_row.get(npol.SANITY_REFUSED_COLUMN, '') or ''),
+                    'refused_fields': npol.refused_stamp(_row.get(npol.SANITY_REFUSED_COLUMN, '')),
                     'removal_reason': _reason[_row['source']],
                 })
             filtered_df = filtered_df[~_mask].copy()

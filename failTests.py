@@ -71,6 +71,10 @@ def testForAPIFaults_fmp(failcodes,compyear,ticker,period,limit,baseurl,api_key,
                'cf': 'cash-flow-statement'}
     resplist = []
     respfail = False
+    #  A MALFORMED BODY (HTTP 200 but not JSON, no `date`, an unparseable date) is still
+    #  `emptyfail` -- that verdict is pinned -- but it is FLAGGED, because unlike an empty `[]`
+    #  it can be a one-night vendor error page, and `exclusions` must not bank it for 90 days.
+    malformed = False
     fsdfdic = {}
     for key in calldic.keys():
         resp = http_get(f'{baseurl}v3/{calldic[key]}/{ticker}?period={period}&limit={limit}&apikey={api_key}')
@@ -107,6 +111,7 @@ def testForAPIFaults_fmp(failcodes,compyear,ticker,period,limit,baseurl,api_key,
                 respfail = True
                 failbool = True
                 whyfail = 'emptyfail'
+                malformed = True
                 _body = str(getattr(resp, 'text', ''))[:200].replace('\n', ' ')
                 _bar_print('EMPTYFAIL %s (%s): HTTP %s but the body is not JSON (%s) -- ticker '
                            'SKIPPED, run continues. Body head: %r'
@@ -166,6 +171,7 @@ def testForAPIFaults_fmp(failcodes,compyear,ticker,period,limit,baseurl,api_key,
                     _newest_year = None
                     failbool = True
                     whyfail = 'emptyfail'
+                    malformed = True
                     _bar_print('EMPTYFAIL %s: income-statement date %r is not YYYY-MM-DD (%s) -- '
                                'ticker SKIPPED, run continues.'
                                % (ticker, strdate, type(_de).__name__))
@@ -216,6 +222,7 @@ def testForAPIFaults_fmp(failcodes,compyear,ticker,period,limit,baseurl,api_key,
                 # visible in the run's completeness counters instead of vanishing.
                 failbool = True
                 whyfail = 'emptyfail'
+                malformed = True
                 _bar_print('failTests: %s returned HTTP 200 with no `date` column in the '
                            'income statement (malformed/error body) -- skipped as emptyfail, '
                            'run continues. Body head: %.200r'
@@ -224,5 +231,7 @@ def testForAPIFaults_fmp(failcodes,compyear,ticker,period,limit,baseurl,api_key,
     outdic = {}
     if failbool == False:
         outdic = fsdfdic
+    elif malformed:
+        outdic = {'malformed_body': True}
 
     return failbool, whyfail, outdic

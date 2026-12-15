@@ -11,6 +11,11 @@ otherwise identical name we could.
 
     penalty (AggScore units) = -WEIGHT * (total points for this source)
 
+NOT ONLY DATA GAPS SINCE 2026-12-15.  Stefán ruled that negative book equity must cost
+points, and it rides this bucket as `solvency:negative_equity` (postBo.negative_equity_points):
+a measured adverse fact about the company, not a gap in the data.  Same weight, same evidence
+CSV, its own `check` -- so a reader can always tell the two kinds apart.
+
 THE CEO'S DESIGN, IN HIS WORDS: *"carry ad-hoc points into stage 2 based on these type of
 things. So if a company gets past this interest-coverage veto because of data problems, we
 should set some small minus number in the ad-hoc scoring bucket, which is then added (which
