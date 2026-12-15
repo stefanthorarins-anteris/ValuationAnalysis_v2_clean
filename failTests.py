@@ -58,11 +58,13 @@ def testForAPIFaults_fmp(failcodes,compyear,ticker,period,limit,baseurl,api_key,
     ==============================================================================
 
     http_get : optional callable(url) -> requests.Response, injected for OFFLINE
-        testing (fake responses).  Defaults to requests.get so the live path is
-        unchanged.
+        testing (fake responses).  Defaults to getData_gen.paced_get (paced, 429-aware,
+        otherwise the same as requests.get).
     """
     if http_get is None:
-        http_get = requests.get
+        # Paced and 429-aware (getData_gen.paced_get); lazy import, as this module cannot
+        # import getData_gen at load time.  Non-429 statuses and exceptions behave as requests.get.
+        from getData_gen import paced_get as http_get
     failbool = False
     whyfail = 'None'
     calldic = {'km': 'key-metrics', 'fr': 'ratios','inc': 'income-statement', 'bs': 'balance-sheet-statement',

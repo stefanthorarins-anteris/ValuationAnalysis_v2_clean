@@ -81,9 +81,9 @@ def test_a_429_is_RETRIED_with_backoff_and_then_degrades():
 
     got = gdg.safe_json_list("http://x", _get=_get, sleep=slept.append, verbose=False)
     assert got == []
-    assert len(calls) == 3, "must retry, not give up on the first 429"
-    assert slept and all(s > 0 for s in slept), slept
-    assert slept == sorted(slept), "backoff must be non-decreasing (exponential)"
+    assert len(calls) == 1 + gdg.RATE_LIMIT_RETRIES, "must retry, not give up on the first 429"
+    waits = [s for s in slept if s == gdg.RATE_LIMIT_WAIT]
+    assert waits == [gdg.RATE_LIMIT_WAIT] * gdg.RATE_LIMIT_RETRIES, slept
 
 
 def test_a_transient_429_followed_by_success_RECOVERS():

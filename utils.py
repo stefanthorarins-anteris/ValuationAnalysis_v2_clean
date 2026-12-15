@@ -328,6 +328,20 @@ def write_lastIndexRead(lastindex_fn, currentIndex = 0):
     return None
 
 
+def stop_on_rate_limit(lastindex_fn, getfunddic):
+    """If the fundamentals fetch stopped on sustained FMP throttling, record the resume index
+    (the first ticker NOT fetched) and return the exit code for the run.  Otherwise None.
+    The end of the list is never written as the resume point after a stop."""
+    msg = getfunddic.get('rate_limit_stop')
+    if not msg:
+        return None
+    write_lastIndexRead(lastindex_fn, getfunddic['cind'])
+    print(msg, flush=True)
+    print('Resume index %d written to %s (bookkeeping only: a resumed run does NOT reload earlier data -- re-run the full fetch).'
+          % (getfunddic['cind'], lastindex_fn), flush=True)
+    return 3
+
+
 def setDatesToQuarterly(df):
     df['date'] = pd.PeriodIndex(df.date, freq='Q').to_timestamp()
 

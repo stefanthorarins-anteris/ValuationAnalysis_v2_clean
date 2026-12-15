@@ -7,6 +7,11 @@ import os
 import re
 import time
 import sys
+import contextlib
+import math
+import threading
+from collections import deque
+from urllib.parse import urlsplit
 from tqdm import tqdm
 
 
@@ -21,10 +26,9 @@ from tqdm import tqdm
 #  The distinction is the one the operator acts on: wait for the quota to reset, or fix
 #  something.
 #
-#  COUNTED PER ATTEMPT, NOT PER CALL SITE, and that is the point: `safe_http_get` retries
-#  a 429 up to `retries` times, and every retry is a separately CHARGED request.  A tally
-#  of call sites would under-report the quota spend by 3x on exactly the runs where it
-#  matters.
+#  COUNTED PER ATTEMPT, NOT PER CALL SITE, and that is the point: every request sent is a
+#  separately CHARGED request, including each retry of a 429.  A tally of call sites would
+#  under-report the quota spend on exactly the runs where it matters.
 #
 #  A MODULE GLOBAL, like `carveOut`'s FX state, and for the same reason: every call site
 #  in the repo would otherwise have to thread a context object through.  It is READ by
@@ -47,6 +51,12 @@ def _tally_attempt(status=None, exception=False):
         if status != 200:
             _HTTP_TALLY['non_200'] += 1
     _HTTP_TALLY['by_status'][key] = _HTTP_TALLY['by_status'].get(key, 0) + 1
+
+
+def _tally_blocked():
+    """A call the breaker refused: no request was sent, so it is NOT in `calls`, but it is
+    counted under its own label so the deliverable gate still sees the throttling."""
+    _HTTP_TALLY['by_status']['breaker'] = _HTTP_TALLY['by_status'].get('breaker', 0) + 1
 
 
 def http_tally_snapshot():
@@ -94,43 +104,222 @@ def bar_print(msg):
     sys.stdout.flush()
 
 
-def safe_get(url, params=None, headers=None, timeout=10, retries=3, backoff=1):
+# --------------------------------------------------------------------------------- #
+#  FMP PACING, 429 HANDLING AND THE RUN-WIDE BREAKER (2026-12-15)                    #
+# --------------------------------------------------------------------------------- #
+#  FMP caps calls per minute by plan.  Every request made through these helpers waits
+#  for a process-wide slot (FMP_CALLS_PER_MIN, default 250, under the lowest paid tier's
+#  300).  A 429 waits out Retry-After (else 60s, capped at 300s) and retries, up to
+#  RATE_LIMIT_RETRIES times per call, separately from the 5xx / connection retries.
+#  The wait moves the SHARED pacer, so every caller waits, not only the one throttled.
+#
+#  THE BREAKER is for sustained throttling only.  It counts the seconds spent waiting on
+#  429s across ALL endpoints in a rolling BREAKER_WINDOW; at BREAKER_WAIT of waiting in that
+#  window it trips.  Nothing resets it: a healthy call from another endpoint does not clear
+#  it, and a short Retry-After throttle cannot fill the window on its own.  Once tripped,
+#  FMPRateLimitStop is raised and the fundamentals loop stops, saving the resume index at
+#  the ticker that was blocked.  FMPRateLimitStop is a BaseException so the broad
+#  `except Exception` handlers elsewhere in the pipeline cannot swallow it.
+FMP_CALLS_PER_MIN_DEFAULT = 250
+RATE_LIMIT_RETRIES = 5
+RATE_LIMIT_WAIT = 60
+RETRY_AFTER_CAP = 300
+BREAKER_WAIT = 30 * 60
+BREAKER_WINDOW = 60 * 60
+BREAKER_MESSAGE = ('FMP is rate-limiting persistently (likely a daily/plan cap); calls are '
+                   'being skipped.')
+BREAKER_STOP_FMT = ('FMP is rate-limiting persistently (likely a daily/plan cap). The fetch '
+                    'stopped at ticker %d of %d; no deliverables were built from a partial '
+                    'universe. Re-run the full fetch after the cap resets.')
+_PACE = {'interval': None, 'next': 0.0}
+_PACE_LOCK = threading.Lock()
+_RL = {'waits': deque(), 'tripped': False}
+
+
+class FMPRateLimitStop(BaseException):
+    """The breaker has tripped during the fundamentals fetch loop: stop the fetch."""
+
+
+_STOP = threading.local()
+
+
+@contextlib.contextmanager
+def raise_on_breaker():
+    """Only the fundamentals fetch loop enters this.  Inside it a tripped breaker raises
+    FMPRateLimitStop; everywhere else a blocked call returns today's failure value."""
+    prev = getattr(_STOP, 'on', False)
+    _STOP.on = True
+    try:
+        yield
+    finally:
+        _STOP.on = prev
+
+
+def _blocked_call():
+    """The breaker refuses this call.  Tally it, then stop the fetch if the fetch loop is
+    running; otherwise return and let the caller return its failure value."""
+    _tally_blocked()
+    if getattr(_STOP, 'on', False):
+        raise FMPRateLimitStop(BREAKER_MESSAGE)
+
+
+def _pace(sleep, clock=None):
+    """Block until this request's slot.  The slot is reserved under the lock and the
+    sleep happens outside it, so threads queue in turn.  The rate is read once."""
+    clock = time.monotonic if clock is None else clock
+    with _PACE_LOCK:
+        if _PACE['interval'] is None:
+            rate = int(os.environ.get('FMP_CALLS_PER_MIN', FMP_CALLS_PER_MIN_DEFAULT))
+            if rate <= 0:
+                raise ValueError('FMP_CALLS_PER_MIN must be a positive integer')
+            _PACE['interval'] = 60.0 / rate
+            bar_print('FMP pacing: %d calls/min (FMP_CALLS_PER_MIN)' % rate)
+        now = clock()
+        start = max(now, _PACE['next'])
+        _PACE['next'] = start + _PACE['interval']
+    if start > now:
+        sleep(start - now)
+
+
+def _retry_after_seconds(resp):
+    """Retry-After in seconds, capped.  Missing, unparseable (including the HTTP-date
+    form), non-finite or negative values all mean RATE_LIMIT_WAIT."""
+    headers = getattr(resp, 'headers', None) or {}
+    try:
+        secs = float(headers.get('Retry-After'))
+    except (TypeError, ValueError):
+        return float(RATE_LIMIT_WAIT)
+    if not math.isfinite(secs) or secs < 0:
+        return float(RATE_LIMIT_WAIT)
+    return min(secs, float(RETRY_AFTER_CAP))
+
+
+def _redact(text):
+    """Any URL or exception text we print or warn with: the apikey never leaves this module."""
+    return re.sub(r'apikey=[^&\s#\'"]+', 'apikey=***', str(text))
+
+
+def _redacted_exc(e):
+    """`e` with the apikey redacted from its text.  Edits `args` in place, so `.request` and
+    `.response` survive.  Returns `e` itself when there is nothing to redact."""
+    msg = _redact(e)
+    if msg == str(e):
+        return e
+    e.args = (msg,) + tuple(e.args[1:])
+    return e
+
+
+def _trip():
+    with _PACE_LOCK:
+        if _RL['tripped']:
+            return
+        _RL['tripped'] = True
+    bar_print(BREAKER_MESSAGE)
+
+
+def _rl_may_retry(resp, url, sleep, rate_limits, clock=None):
+    """Decide one 429.  True: wait (on the shared pacer) and retry.  False: this call's own
+    budget is spent, so the caller returns today's failure.  Raises FMPRateLimitStop when
+    the run's rolling wait budget is spent.  `rate_limits` is the retries already used."""
+    clock = time.monotonic if clock is None else clock
+    if rate_limits >= RATE_LIMIT_RETRIES:
+        return False
+    wait = _retry_after_seconds(resp)
+    with _PACE_LOCK:
+        now = clock()
+        waits = _RL['waits']
+        while waits and waits[0][0] <= now - BREAKER_WINDOW:
+            waits.popleft()
+        over = sum(w for _, w in waits) + wait > BREAKER_WAIT
+        if not over:
+            waits.append((now, wait))
+            _PACE['next'] = max(_PACE['next'], now + wait)
+    if over:
+        _trip()
+        _blocked_call()
+        return False
+    bar_print('  FMP 429 rate limit on %s -- waiting %gs, then retrying'
+              % (urlsplit(url).path, wait))
+    sleep(wait)
+    return True
+
+
+def paced_get(url, timeout=None, sleep=None, _get=None):
+    """One FMP GET: paced, 429-aware and breaker-aware, otherwise `requests.get`.
+
+    For callers that keep their own failure semantics: a non-429 status is returned as-is,
+    an exception is re-raised with the apikey redacted, and nothing is retried.  Each
+    attempt is tallied.  `timeout` defaults to None, as the raw call did.  Raises
+    FMPRateLimitStop on a tripped breaker only inside gdg.raise_on_breaker() (the fetch loop); elsewhere returns the failure value."""
+    sleep = time.sleep if sleep is None else sleep
+    _get = requests.get if _get is None else _get
+    rate_limits = 0
+    while True:
+        if _RL['tripped']:
+            _blocked_call()
+            return _FailedResponse(status_code=429, url=url, error=BREAKER_MESSAGE)
+        _pace(sleep)
+        try:
+            resp = _get(url, timeout=timeout)
+        except requests.RequestException as e:
+            _tally_attempt(exception=True)
+            raise _redacted_exc(e) from None
+        _tally_attempt(getattr(resp, "status_code", None))
+        if getattr(resp, "status_code", None) != 429:
+            return resp
+        if not _rl_may_retry(resp, url, sleep, rate_limits):
+            return resp
+        rate_limits += 1
+
+
+def safe_get(url, params=None, headers=None, timeout=10, retries=3, backoff=1,
+             sleep=None, _get=None):
     """Perform a GET request with basic retry/backoff, timeout and JSON parsing.
 
-    Returns parsed JSON on success, or None on repeated failures.
+    Returns parsed JSON on success, or None on repeated failures.  Raises
+    FMPRateLimitStop on a tripped breaker only inside gdg.raise_on_breaker() (the fetch loop); elsewhere returns the failure value.
     """
+    sleep = time.sleep if sleep is None else sleep
+    _get = requests.get if _get is None else _get
     attempt = 0
+    rate_limits = 0
     while attempt < retries:
+        if _RL['tripped']:
+            _blocked_call()
+            warnings.warn(f"Failed to GET {urlsplit(url).path}: rate-limit breaker is open")
+            return None
+        _pace(sleep)
         try:
-            #  TALLIED HERE TOO, not only in `safe_http_get`.  This is a SECOND charged
-            #  path (the universe build, `gains.py`, `findAllSectors.py`), and a tally
-            #  that counted one of two would make "requests spent" quietly wrong --
-            #  worse than absent.
-            #
-            #  The try wraps ONLY the GET, so exactly one tally lands per attempt: a
-            #  raised connect/read error is counted as an exception attempt and re-raised
-            #  to the handler below unchanged, and the `raise_for_status` HTTPError that
-            #  follows a 4xx is NOT double-counted (its status was already recorded).
+            #  TALLIED HERE TOO, not only in `safe_http_get`: a second charged path, so the
+            #  tally must cover it.  The try wraps ONLY the GET, so one tally lands per
+            #  attempt; a raised error is counted once and re-raised to the handler below.
             try:
-                resp = requests.get(url, params=params, headers=headers, timeout=timeout)
+                resp = _get(url, params=params, headers=headers, timeout=timeout)
             except requests.RequestException:
                 _tally_attempt(exception=True)
                 raise
             _tally_attempt(getattr(resp, "status_code", None))
+            if getattr(resp, "status_code", None) == 429:
+                if not _rl_may_retry(resp, url, sleep, rate_limits):
+                    warnings.warn(f"Failed to GET {urlsplit(url).path} after "
+                                  f"{rate_limits} rate-limit retries")
+                    return None
+                rate_limits += 1
+                continue
             resp.raise_for_status()
             try:
                 return resp.json()
             except ValueError:
-                warnings.warn(f"Response from {url} was not valid JSON")
+                warnings.warn(f"Response from {_redact(url)} was not valid JSON")
                 return None
         except requests.RequestException as e:
             attempt += 1
             if attempt >= retries:
-                warnings.warn(f"Failed to GET {url} after {retries} attempts: {e}")
+                warnings.warn(f"Failed to GET {_redact(url)} after {retries} attempts: {_redact(e)}")
                 return None
             # simple exponential backoff
             sleep_for = backoff * (2 ** (attempt - 1))
-            time.sleep(sleep_for)
+            sleep(sleep_for)
     return None
 
 
@@ -176,6 +365,11 @@ class _FailedResponse:
     def json(self):
         return []
 
+    def raise_for_status(self):
+        """As `requests`: a failing status raises (`safe_get_bulk_csv` relies on it)."""
+        if self.status_code >= 400:
+            raise requests.HTTPError('HTTP %s (request failed)' % self.status_code)
+
 
 def safe_http_get(url, params=None, headers=None, timeout=10, retries=3, backoff=1,
                   retry_statuses=(429, 500, 502, 503, 504), sleep=None, _get=None):
@@ -183,28 +377,37 @@ def safe_http_get(url, params=None, headers=None, timeout=10, retries=3, backoff
     with the same retry/backoff/timeout discipline.
 
     Used by the DELISTED dead-fundamentals loop, whose statement gate needs the
-    Response object (``.status_code`` / ``.json()``).  A transient failure -- a 429
-    throttle or a 5xx -- is retried with exponential backoff rather than being
-    swallowed; only after ``retries`` exhausts do we hand back the last FAILING
+    Response object (``.status_code`` / ``.json()``).  A transient failure -- a 5xx -- is
+    retried with exponential backoff rather than being swallowed; a 429 follows the shared
+    rate-limit policy.  Only after the budget is spent do we hand back the last FAILING
     Response, so the caller can record a definitive ``failcode`` (re-audit) and NOT
     silently reclassify a throttled dead name as "no fundamentals" (the HIGH-1 bias
     hole).  If every attempt RAISED (connection error / timeout) we return a
     ``_FailedResponse`` with a failing status_code so the caller never crashes on a
-    multi-hour loop.
+    multi-hour loop.  Raises FMPRateLimitStop on a tripped breaker only inside gdg.raise_on_breaker() (the fetch loop); elsewhere returns the failure value.
 
     ``sleep`` / ``_get`` are injectable for offline testing (no real network)."""
     sleep = time.sleep if sleep is None else sleep
     _get = requests.get if _get is None else _get
     attempt = 0
+    rate_limits = 0
     last_resp = None
     while attempt < retries:
+        if _RL['tripped']:
+            _blocked_call()
+            return _FailedResponse(status_code=429, url=url, error=BREAKER_MESSAGE)
+        _pace(sleep)
         try:
             resp = _get(url, params=params, headers=headers, timeout=timeout)
             last_resp = resp
             #  ONE CHARGED REQUEST HAS NOW HAPPENED, whatever the caller does with it.
-            #  Tallied here rather than at either return so a retried 429 counts three
-            #  times, which is what the quota counts.
+            #  Tallied once per request sent, so each retried 429 is counted.
             _tally_attempt(getattr(resp, "status_code", None))
+            if getattr(resp, "status_code", None) == 429:
+                if not _rl_may_retry(resp, url, sleep, rate_limits):
+                    return resp          # this call's budget is spent -> the failing 429
+                rate_limits += 1
+                continue
             if getattr(resp, "status_code", None) in retry_statuses:
                 attempt += 1
                 if attempt >= retries:
@@ -218,8 +421,8 @@ def safe_http_get(url, params=None, headers=None, timeout=10, retries=3, backoff
             _tally_attempt(exception=True)
             attempt += 1
             if attempt >= retries:
-                warnings.warn(f"Failed to GET {url} after {retries} attempts: {e}")
-                return last_resp if last_resp is not None else _FailedResponse(url=url, error=str(e))
+                warnings.warn(f"Failed to GET {_redact(url)} after {retries} attempts: {_redact(e)}")
+                return last_resp if last_resp is not None else _FailedResponse(url=url, error=_redact(e))
             sleep(backoff * (2 ** (attempt - 1)))
     return last_resp if last_resp is not None else _FailedResponse(url=url)
 
@@ -259,7 +462,7 @@ def safe_json_list(url, params=None, headers=None, timeout=10, retries=3, backof
     if status != 200:
         if verbose:
             bar_print('  WARNING: %s returned status %s -- that field degrades to NaN for this '
-                      'name; the stage continues.' % (label or url, status))
+                      'name; the stage continues.' % (_redact(label or url), status))
         return []
     try:
         data = resp.json()
@@ -268,7 +471,7 @@ def safe_json_list(url, params=None, headers=None, timeout=10, retries=3, backof
         if verbose:
             bar_print('  WARNING: %s returned a 200 with an unparseable body (%s) -- that field '
                       'degrades to NaN for this name; the stage continues.'
-                      % (label or url, type(_e).__name__))
+                      % (_redact(label or url), type(_e).__name__))
         return []
     if isinstance(data, dict):
         if 'Error Message' in data or 'error' in str(data).lower():

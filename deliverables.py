@@ -800,7 +800,8 @@ def _quota_suspected(items, http_tally):
     if not http_tally:
         return False
     by_status = http_tally.get('by_status') or {}
-    throttled = int(by_status.get(429, 0) or 0) + int(by_status.get('429', 0) or 0)
+    throttled = int(by_status.get(429, 0) or 0) + int(by_status.get('429', 0) or 0) \
+        + int(by_status.get('breaker', 0) or 0)   # calls the breaker refused count too
     if throttled <= 0:
         return False
     return any(i.get('shortfall') for i in items)

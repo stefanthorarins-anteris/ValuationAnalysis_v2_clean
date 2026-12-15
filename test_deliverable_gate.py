@@ -489,9 +489,9 @@ def test_the_exit_code_is_2_not_1():
 #  7.  THE HTTP TALLY -- retries are charged requests                         #
 # =========================================================================== #
 def test_the_tally_counts_every_RETRY_as_a_charged_request():
-    """A 429 costs three requests, not one: `safe_http_get` retries three times.  A tally
-    of call SITES would under-report the quota spend threefold on exactly the runs where
-    the number matters."""
+    """A 429 costs six requests, not one: `safe_http_get` makes the first attempt plus
+    RATE_LIMIT_RETRIES (5) retries.  A tally of call SITES would under-report the quota
+    spend sixfold on exactly the runs where the number matters."""
     class _R:
         status_code = 429
 
@@ -501,9 +501,9 @@ def test_the_tally_counts_every_RETRY_as_a_charged_request():
     base = gdg.http_tally_snapshot()
     gdg.safe_http_get('http://x', _get=lambda *a, **k: _R(), sleep=lambda _s: None)
     d = gdg.http_tally_delta(base)
-    assert d['calls'] == 3, d
-    assert d['by_status'].get(429) == 3, d
-    assert d['non_200'] == 3, d
+    assert d['calls'] == 6, d
+    assert d['by_status'].get(429) == 6, d
+    assert d['non_200'] == 6, d
 
 
 def test_the_tally_records_a_RAISED_request_as_an_attempt():

@@ -190,7 +190,8 @@ def test_safe_http_get_retry_and_failcode():
 
     resp = gdg.safe_http_get("http://x", _get=flaky, sleep=lambda s: slept.append(s))
     assert resp.status_code == 200 and calls["n"] == 3, (resp.status_code, calls["n"])
-    assert len(slept) == 2, slept   # backed off before each retry
+    # 429s now wait 60s each (Retry-After absent); pacer sleeps also land in `slept`.
+    assert [s for s in slept if s == 60.0] == [60.0, 60.0], slept
 
     # (b) a persistent 503 -> exhausts retries, hands back the FAILING response
     #     (status in the 400-599 failcode range), never a None/crash.

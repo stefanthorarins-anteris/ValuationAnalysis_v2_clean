@@ -121,9 +121,26 @@ def get_fundamentals_fmp(Tickers_df, cdx_df, BoMetric_df, baseurl,
         cntr = cntr + 1
         ticker = row.symbol
 
-        km, fr, inc, bs, cf, tickersfailed, lenfail, datefail, emptyfail = getFsData_fmp(ticker, period, limit,baseurl,
-                                                                                         api_key, compyear, tickersfailed,
-                                                                                         lenfail, datefail,emptyfail)
+        try:
+            with gdg.raise_on_breaker():   # only the fetch loop stops the run on a trip
+                km, fr, inc, bs, cf, tickersfailed, lenfail, datefail, emptyfail = getFsData_fmp(ticker, period, limit,baseurl,
+                                                                                                 api_key, compyear, tickersfailed,
+                                                                                                 lenfail, datefail,emptyfail)
+        except gdg.FMPRateLimitStop:
+            # Sustained FMP throttling: stop the fetch now.  The blocked ticker was not
+            # fetched, so the resume index is its own position (1-based in the message).
+            # The caller (Sbocker) exits on this result and scores nothing, so the summary
+            # below is skipped.
+            _total = startindex + len(Tickers_df)
+            return {'BoMetric_df': BoMetric_df, 'cdx_df': cdx_df,
+                    'tickersfailed': tickersfailed, 'lenfail': lenfail, 'pricefail': pricefail,
+                    'datefail': datefail, 'emptyfail': emptyfail, 'parsefail': parsefail,
+                    'cind': startindex + cntr - 1,
+                    'rate_limit_stop': gdg.BREAKER_STOP_FMT % (startindex + cntr, _total),
+                    'hasCurrentYear': hasCurrentYear, 'freqConflicts': freq_conflicts,
+                    'joinFallback': joinfallback, 'inputSanityRefusals': None,
+                    'quarterCollisions': quarter_collisions,
+                    'panel_fetch_date': datetime.today().strftime('%Y-%m-%d')}
         if not (isinstance(km, int) and km == -37707):
             # PER-TICKER GUARD (review B1, 2026-07-26).  One malformed ticker must cost
             # THAT TICKER, not the whole ~12-hour fetch.  This loop body had no
@@ -385,10 +402,14 @@ def get_fundamentals_fmp(Tickers_df, cdx_df, BoMetric_df, baseurl,
           '%d row(s) re-snapped to the nearest quarter, %d dropped (latest filing kept).'
           % (len(quarter_collisions), sum(c[1] for c in quarter_collisions),
              sum(c[2] for c in quarter_collisions)), flush=True)
+    # RESUME INDEX, ABSOLUTE (fix 2026-12-15).  `cntr` counts only this run's tickers, so on a
+    # resumed run it used to be relative to the slice.  Now it is the position in the full
+    # universe of the first ticker NOT processed.  (A rate-limit stop returns earlier, above.)
+    resume_at = startindex + cntr
     resfunddic = {'BoMetric_df':BoMetric_df,
                   'cdx_df': cdx_df, 'tickersfailed': tickersfailed, 'lenfail': lenfail, 'pricefail': pricefail,
                   'datefail': datefail, 'emptyfail': emptyfail, 'parsefail': parsefail,
-                  'cind': cntr, 'hasCurrentYear': hasCurrentYear,
+                  'cind': resume_at, 'rate_limit_stop': None, 'hasCurrentYear': hasCurrentYear,
                   'freqConflicts': freq_conflicts, 'joinFallback': joinfallback,
                   'inputSanityRefusals': _sanity_df,
                   'quarterCollisions': quarter_collisions,
@@ -1374,73 +1395,6 @@ def getFsData_fmp(ticker, period, limit, baseurl, api_key,compyear, tickersfaile
         cf = outdic['cf'] #pd.DataFrame.from_dict(resp_cf.json())
 
     return km, fr, inc, bs, cf, tickersfailed, lenfail, datefail, emptyfail
-
-def symbchRestock(tckrs_df,baseurl,period,limit,api_key,compyear,timdir='old2new'):
-    symbch_df = pd.DataFrame(requests.get(f'https://financialmodelingprep.com/api/v4/symbol_change?apikey={api_key}').json())
-    if timdir == 'new2old':
-        int = list(set(symbch_df.newSymbol) & set(tckrs_df.symbol))
-    else:
-        int = list(set(symbch_df.oldSymbol) & set(tckrs_df.symbol))
-
-    succbool_lvl2 = []
-    failcodes = list(range(400, 600))
-    failers = []
-    failers_lvl2 = []
-    succnotadded = []
-    succ_lvl2 = []
-    failstosucc = []
-
-    print(f'Starting symbol restock: {timdir}')
-    # Labelled the same way as the fundamentals bar so a run with both is readable.  Nothing
-    # inside this loop prints, so it needs no bar-safe writer.
-    #  disable=None -- auto-disable off a TTY; see the note at calcScore's Stage-1 bar.
-    pbar = tqdm(total=len(int), desc='Symbol restock', unit='ticker', disable=None,
-                smoothing=0.02, dynamic_ncols=True)
-    for ticker in int:
-        failbool_lvl2_agg = False
-        resp_km = requests.get(f'{baseurl}/key-metrics/{ticker}?period={period}&limit={limit}&apikey={api_key}')
-        resp_fr = requests.get(f'{baseurl}/ratios/{ticker}?period={period}&limit={limit}&apikey={api_key}')
-        resp_inc = requests.get(f'{baseurl}/income-statement/{ticker}?period={period}&limit={limit}&apikey={api_key}')
-        resp_bs = requests.get(f'{baseurl}/balance-sheet-statement/{ticker}?period={period}&limit={limit}&apikey={api_key}')
-        resp_cf = requests.get(f'{baseurl}/cash-flow-statement/{ticker}?period={period}&limit={limit}&apikey={api_key}')
-        respstatcodes = [resp_km.status_code, resp_fr.status_code, resp_inc.status_code, resp_bs.status_code,
-                         resp_cf.status_code]
-        failbool, whyfail = ft.testForAPIFaults(respstatcodes, failcodes,compyear, resp_km, resp_fr, resp_inc, resp_bs, resp_cf)
-        if failbool:
-            failers.append(ticker)
-            if timdir == 'new2old':
-                nt_df = symbch_df[symbch_df['newSymbol'] == ticker]['oldSymbol']
-            else:
-                nt_df = symbch_df[symbch_df['oldSymbol'] == ticker]['newSymbol']
-            for i in range(0, len(nt_df)):
-                ticker_next = nt_df.iloc[i]
-                resp_km = requests.get(f'{baseurl}/key-metrics/{ticker_next}?period={period}&limit={16}&apikey={api_key}')
-                resp_fr = requests.get(f'{baseurl}/ratios/{ticker_next}?period={period}&limit={16}&apikey={api_key}')
-                resp_inc = requests.get(f'{baseurl}/income-statement/{ticker_next}?period={period}&limit={16}&apikey={api_key}')
-                resp_bs = requests.get(f'{baseurl}/balance-sheet-statement/{ticker_next}?period={period}&limit={16}&apikey={api_key}')
-                resp_cf = requests.get(f'{baseurl}/cash-flow-statement/{ticker_next}?period={period}&limit={16}&apikey={api_key}')
-                respstatcodes = [resp_km.status_code, resp_fr.status_code, resp_inc.status_code, resp_bs.status_code,resp_cf.status_code]
-                failbool_lvl2, whyfail = ft.testForAPIFaults(respstatcodes, failcodes,compyear, resp_km, resp_fr, resp_inc, resp_bs,resp_cf)
-                if failbool_lvl2:
-                    failbool_lvl2_agg = True
-                    failers_lvl2.append(ticker_next)
-                elif ticker_next not in list(tckrs_df['symbol']):
-                    tckrs_df.loc[tckrs_df['symbol'] == ticker, 'symbol'] = ticker_next
-                    failstosucc.append(ticker_next)
-                else:
-                    succnotadded.append(ticker_next)
-            if failbool_lvl2_agg == False:
-                succ_lvl2.append(ticker)
-        pbar.update(n=1)
-    pbar.close()
-    fullfail = list(set(failers + failers_lvl2))
-    tckrs_df_new = tckrs_df[~tckrs_df['symbol'].isin(fullfail)].reset_index(drop=True)
-
-    if len(failers) > 0:
-        pcfixed = len(succ_lvl2)/len(failers)
-        pcnotadded = len(succnotadded)/len(failers)
-
-    return tckrs_df_new, failers, failers_lvl2, succ_lvl2, succnotadded, failstosucc, pcfixed, pcnotadded
 
 def initTempMets(dfcols,cdxcols,datevec,ticker):
     tempMetric_df = pd.DataFrame(columns=dfcols)

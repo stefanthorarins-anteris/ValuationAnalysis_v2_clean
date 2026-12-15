@@ -576,3 +576,19 @@ def pytest_sessionfinish(session, exitstatus):
         print('!!!   git checkout -- %s' % ' '.join(rel), file=_sys.stderr)
         print('!' * 78 + '\n', file=_sys.stderr)
         session.exitstatus = 1
+
+
+@pytest.fixture(autouse=True)
+def _reset_fmp_pacer_state():
+    """The FMP pacer and breaker are process-wide.  A 429 wait in one test must not leave a
+    real wait for the next: reset them before and after every test."""
+    import collections as _collections
+    import getData_gen as _gdg
+
+    def _reset():
+        _gdg._PACE.update(interval=None, next=0.0)
+        _gdg._RL.update(waits=_collections.deque(), tripped=False)
+
+    _reset()
+    yield
+    _reset()

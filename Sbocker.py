@@ -1098,6 +1098,11 @@ def main():
             getfunddic = gdf.get_fundamentals_fmp(Tickers_df, cdx_df, BoMetric_df, baseurl, api_key, configdic['compyear'],
                                                   configdic['nrTaT'], configdic['startindex'],
                                                   configdic['period'], configdic['nrperiods'])
+            # SUSTAINED FMP THROTTLING: the breaker stopped the fetch.  Record the resume index
+            # at the blocked ticker and exit non-zero, before anything is scored or delivered.
+            _stop_rc = utils.stop_on_rate_limit(configdic['lastindex_fn'], getfunddic)
+            if _stop_rc is not None:
+                sys.exit(_stop_rc)
             # THE ACCUMULATION IS NOW DATED, AND THE `- lenfail` SUBTRACTION IS GONE.
             # It used to be
             #     newmanelimtckrs = manualelimtickers + (tickersfailed - lenfail)

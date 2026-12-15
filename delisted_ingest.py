@@ -475,7 +475,12 @@ def safe_get_bulk_csv(url, timeout=30, retries=3, backoff=1, sleep=None):
     attempt = 0
     while attempt < retries:
         try:
-            resp = requests.get(url, timeout=timeout)
+            resp = gdg.paced_get(url, timeout=timeout, sleep=sleep)
+            if resp.status_code == 429:
+                # The shared 429 policy has already waited and given up; no retry on top.
+                warnings.warn("Failed to GET bulk prices %s: rate-limited (429) after the "
+                              "shared wait budget" % url.split("?")[0])
+                return None
             resp.raise_for_status()
             ctype = resp.headers.get("Content-Type", "")
             if "json" in ctype.lower():
@@ -764,9 +769,8 @@ def fetch_dead_fundamentals(order, baseurl, api_key, period="quarter",
     bs,cf,symbol,short_history,filing_date_source}}.
     """
     sleep = time.sleep if sleep is None else sleep
-    # Default the DEAD-path getter to the retry/backoff/timeout getter.  The LIVE
-    # scoring path is untouched: it never calls this function and still defaults to
-    # raw requests.get inside testForAPIFaults_fmp (bit-for-bit preserved).
+    # Dead path: defaults to safe_http_get (timeout, retry/backoff).  The live fundamentals
+    # fetch also uses safe_http_get, via getData_fmp.get_fundamentals_fmp.
     if http_get is None:
         http_get = gdg.safe_http_get
     results = {}

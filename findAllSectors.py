@@ -1020,7 +1020,8 @@ def findAllSectorsViaProfile(baseurl, api_key):
     maps are built ONCE, consistently, via the same self-heal code path. Kept for
     the full-universe use case; the wired self-heal uses ensure_sector_industry_maps
     on the FILTERED universe instead."""
-    resp_assets = requests.get(f'{baseurl}v3/available-traded/list?apikey={api_key}')
+    from getData_gen import paced_get
+    resp_assets = paced_get(f'{baseurl}v3/available-traded/list?apikey={api_key}')
     ass_df = pd.DataFrame(resp_assets.json())
     symbols = list(ass_df['symbol'].unique())
     newsectordic, _ = buildSectorIndustryMaps(symbols, baseurl, api_key)
@@ -1065,7 +1066,8 @@ def findAllSectorsViaScreener(baseurl,api_key):
                               f"betaLowerThan={blt}&betaMoreThan={bmt}&" \
                               f"priceLowerThan={plt}&priceMoreThan={pmt}&exchange={ex}&" \
                               f"isEtf=true&isActivelyTrading=true&apikey={api_key}"
-                    resp_screen = requests.get(reqstr).json()
+                    from getData_gen import paced_get
+                    resp_screen = paced_get(reqstr).json()
                     if len(resp_screen) > 0:
                         sdf = pd.DataFrame(resp_screen)
                         for symbol in sdf['symbol']:
