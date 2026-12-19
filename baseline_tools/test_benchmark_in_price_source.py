@@ -219,6 +219,7 @@ def test_ic_table_REFUSES_a_missing_eval_column():
     for mm in mvm.METRICS:
         panel[mm] = np.arange(len(sources), dtype=float)
     panel["_price"] = np.arange(1, len(sources) + 1, dtype=float)
+    panel["availableDate"] = panel["date"]   # publication date, as mvm.build_panel carries it
 
     # `real` has the BUY column but NOT the eval column.
     real = pd.DataFrame({buy: np.arange(1, len(sources) + 1, dtype=float)}, index=sources)

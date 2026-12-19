@@ -213,6 +213,14 @@ def build_pairs_48m(columns):
 
 
 def metric_xs(panel, asof):
+    """Newest row per name PUBLIC by `asof` (publication rule, review F2-1)."""
+    return mvm.asof(panel, asof).groupby("source").tail(1).set_index("source")
+
+
+def _price_xs(panel, asof):
+    """Newest panel PRICE per name on a row dated <= `asof` -- the RECONSTRUCTED return leg,
+    not a filed figure, so it is cut on the row date and NOT on publication (exempt in
+    test_publication_lag: it is the existing recon-vs-real comparison, unchanged)."""
     return panel[panel["date"] <= pd.Timestamp(asof)].groupby("source").tail(1).set_index("source")
 
 
@@ -223,8 +231,8 @@ def ic_table(panel, real, buy_eval_pairs, horizon_label):
     for buy, ev in buy_eval_pairs:
         xs = metric_xs(panel, buy)
         # reconstructed fwd return from panel _price (nearest <= dates)
-        p_buy = metric_xs(panel, buy)["_price"]
-        p_ev = metric_xs(panel, ev)["_price"]
+        p_buy = _price_xs(panel, buy)["_price"]
+        p_ev = _price_xs(panel, ev)["_price"]
         recon_ret = (p_ev / p_buy - 1).replace([np.inf, -np.inf], np.nan)
         # real fwd return.  STRICT: the caller resolves anchors against the grid BEFORE
         # calling, so a missing column here is a defect, not a data condition.  The old

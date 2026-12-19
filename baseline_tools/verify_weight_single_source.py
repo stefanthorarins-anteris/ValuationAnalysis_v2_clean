@@ -241,7 +241,8 @@ def _main_RETIRED_pre_E1():
 
     # ------------------------------------------------------- STAGE 2 identity
     print("\nSTAGE-2 BIT IDENTITY (reproduce resdic['postRank'])")
-    raw = d["postScoreMetric_raw"]
+    #  The scoring view: blanked unusual-earnings cells refilled (delta review D-2).
+    raw = pbr.ue_scoring_frame(d["postScoreMetric_raw"], d.get("postScoreMetric_reasons"))
     cdxtop = d["cdx_dftop100"]
     tdf = d["Tickers_df"]
     names = dict(zip(tdf["symbol"], tdf["name"]))

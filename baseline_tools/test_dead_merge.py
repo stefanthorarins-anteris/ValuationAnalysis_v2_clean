@@ -189,7 +189,9 @@ def test_pit_universe_exchange_matched():
         "exchange": ["NASDAQ", "LSE"],
         "ipoDate": pd.to_datetime(["2010-01-01", "2010-01-01"]),
         "delistedDate": pd.to_datetime(["2022-06-30", "2022-06-30"])})
-    uni = set(dm.pit_universe(dmdic, reg, as_of="2020-12-31"))
+    #  tradable=False: synthetic symbols the real price grid has never seen; this test is about
+    #  EXCHANGE matching, and the tradable-at-anchor filter has its own tests.
+    uni = set(dm.pit_universe(dmdic, reg, as_of="2020-12-31", tradable=False))
     assert "LIVEA" in uni          # NA1 live survivor kept
     assert "DEADNA1" in uni        # NA1 dead-alive included
     assert "DEADLSE" not in uni    # non-NA1 dead EXCLUDED (exchange-matched)
@@ -284,3 +286,200 @@ def test_real_override_none_top20_bit_identical():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+# --------------------------------------------------------------------------- #
+#  2026-12-16: the dead side gets the live input-sanity hook (ATRI)            #
+# --------------------------------------------------------------------------- #
+def _scaled_entity(pb):
+    """A synthetic dead entity whose km marketCap is `pb` x book equity on EVERY row -- the
+    ATRI shape at pb=0.003 (FMP serves its marketCap at 1/1000; real P/B ~3)."""
+    ent = _synthetic_entity()
+    eq = ent["bs"]["totalStockholdersEquity"].to_numpy()
+    ent["km"]["marketCap"] = eq * pb
+    return ent
+
+
+def test_dead_build_refuses_the_ATRI_units_error_like_live():
+    """marketCap/equity under the live floor (0.02) on every row -> the price-denominated
+    cells are REFUSED on the dead side exactly as the live fetch refuses them, and the
+    refusal is reported.  Before 2026-12-16 the dead build skipped the hook entirely and
+    ATRI ranked #1 of the PIT pool at three anchors on an earnings yield of 6-9."""
+    dmdic = _mini_dmdic()
+    cdx_cols = list(dmdic["cdx_df"].columns)
+    bm_cols = list(dmdic["BoMetric_df"].columns)
+    rep = []
+    cdx_dead, _ = dm.dead_to_scoring_frames({"ZZZ": _scaled_entity(0.003)}, _registry(),
+                                            cdx_cols, bm_cols, live_sources=set(),
+                                            sanity_report_out=rep)
+    assert not cdx_dead.empty
+    assert cdx_dead["marketCap"].isna().all() and cdx_dead["price"].isna().all(), (
+        "a 1/1000 market cap must be refused, not scored as the cheapest equity in the pool")
+    assert len(rep) == 1 and len(rep[0])
+    assert set(rep[0]["relation"]) >= {"price_scale:marketCap_vs_totalStockholdersEquity"}
+    assert cdx_dead.attrs["build_stats"]["sanity_refused_sources"] == 1
+
+
+def test_dead_build_leaves_an_ordinary_valuation_alone():
+    """The control: P/B 2 on every row -> nothing refused, prices kept.  The hook abstains on
+    contradictions only; it is not a filter on cheapness."""
+    dmdic = _mini_dmdic()
+    cdx_cols = list(dmdic["cdx_df"].columns)
+    bm_cols = list(dmdic["BoMetric_df"].columns)
+    rep = []
+    cdx_dead, _ = dm.dead_to_scoring_frames({"ZZZ": _scaled_entity(2.0)}, _registry(),
+                                            cdx_cols, bm_cols, live_sources=set(),
+                                            sanity_report_out=rep)
+    assert cdx_dead["marketCap"].notna().all() and cdx_dead["price"].notna().all()
+    assert not rep[0]["relation"].astype(str).str.startswith("price_scale").any()
+
+
+def test_merge_publishes_the_dead_refusal_report_apart_from_the_live_one(monkeypatch):
+    #  The refused dead entity is all-NaN on a criterion the one-row live fixture fills, which
+    #  is exactly what the merge-content gate exists to refuse; not what this test is about.
+    monkeypatch.setenv("ALLOW_MERGE_CONTENT_MISMATCH", "1")
+    dmdic = _mini_dmdic()
+    dmdic["inputSanityRefusals"] = pd.DataFrame({"source": ["LIVEA"]})
+    out, stats = dm.merge_dead_into_dmdic(dmdic, {"ZZZ": _scaled_entity(0.003)},
+                                          _registry(), as_of="2018-12-31", listing_grid=None)
+    assert stats["sanity_refused_sources"] == 1
+    assert set(out["deadInputSanityRefusals"]["source"]) == {"ZZZ"}
+    assert list(out["inputSanityRefusals"]["source"]) == ["LIVEA"], (
+        "the live restore map must not be polluted with dead rows data_quality never sees")
+
+
+# --------------------------------------------------------------------------- #
+#  2026-12-16: pre-listing rows (TORO) -- two witnesses, never the run alone   #
+# --------------------------------------------------------------------------- #
+def _pl_cdx(rows):
+    """rows: (source, date, price) -> a cdx-like frame."""
+    return pd.DataFrame(rows, columns=["source", "date", "price"])
+
+
+def _grid(sampled, first, venues=("US", "KS")):
+    cov = np.array(sorted(pd.to_datetime(sampled)), dtype="datetime64[ns]")
+    return ({v: cov for v in venues}, {k: pd.Timestamp(v) for k, v in first.items()})
+
+
+_YE = ["2018-12-31", "2019-12-31", "2020-12-31", "2021-12-31", "2022-12-30", "2023-12-29"]
+
+
+def test_TORO_shape_is_convicted_and_its_real_rows_are_kept():
+    """Five quarters at one stamped price, then real prices; the grid looked at 2022-12-30
+    and found nothing, first prices it 2023-12-29 -> the five rows are pre-listing."""
+    q = ["2021-10-01", "2022-01-01", "2022-04-01", "2022-07-01", "2022-10-01",
+         "2023-01-01", "2023-04-01", "2023-07-01"]
+    cdx = _pl_cdx([("TORO", d, p) for d, p in zip(q, [7.97] * 5 + [1.86, 2.63, 4.05])])
+    rows = dm.pre_listing_rows(cdx, _grid(_YE, {"TORO": "2023-12-29"}))
+    assert sorted(rows) == [0, 1, 2, 3, 4]
+
+
+def test_a_repeated_price_on_a_name_the_grid_prices_is_NOT_convicted():
+    """THE PPL / NLSN SHAPE.  A leading constant price is common vendor backfill on names
+    that demonstrably traded (PPL: 50.89 on 78 rows while the grid prints 20.66 .. 30.96).
+    Grid presence acquits: convicting on the run alone ejected ~50 NA1 dead names per anchor,
+    mostly heavy losers -- survivorship."""
+    q = ["2016-01-01", "2016-04-01", "2016-07-01", "2018-10-01", "2019-01-01"]
+    cdx = _pl_cdx([("PPL", d, p) for d, p in zip(q, [50.89] * 4 + [27.0])])
+    assert dm.pre_listing_rows(cdx, _grid(_YE, {"PPL": "2018-12-31"})) == []
+
+
+def test_grid_absence_on_a_date_the_grid_did_not_cover_the_VENUE_is_no_evidence():
+    """Stockholm is covered at 2020/2022/2023 only.  A run in 2018-2019 on a name first
+    priced 2020-12-31 is NOT convicted: the grid never looked at Stockholm before 2020."""
+    cdx = _pl_cdx([("ABC.ST", d, 50.0) for d in ["2018-01-01", "2018-04-01", "2019-01-01"]]
+                  + [("ABC.ST", "2020-04-01", 61.0)])
+    grid = ({"ST": np.array(pd.to_datetime(["2020-12-31", "2022-12-30"]),
+                            dtype="datetime64[ns]")}, {"ABC.ST": pd.Timestamp("2020-12-31")})
+    assert dm.pre_listing_rows(cdx, grid) == []
+
+
+def test_load_listing_grid_marks_a_venue_covered_only_where_it_was(tmp_path):
+    p = tmp_path / "g.csv"
+    rows = ["date_requested,date_actual,symbol,adjClose"]
+    rows += ["2020-12-31,2020-12-31,S%d.ST,1.0" % i for i in range(10)]
+    rows += ["2021-12-31,2021-12-31,S0.ST,1.0"]                 # 1 of 10: not covered
+    rows += ["2021-12-31,2021-12-31,AAA,1.0", "2020-12-31,2020-12-31,AAA,0.0"]
+    p.write_text("\n".join(rows) + "\n")
+    covered, first = dm.load_listing_grid([str(p)])
+    assert list(covered["ST"]) == [np.datetime64("2020-12-31", "ns")]
+    assert first["AAA"] == pd.Timestamp("2021-12-31"), "a non-positive price is not a price"
+
+
+def test_a_symbol_the_grid_never_priced_is_never_convicted():
+    """Grid ABSENCE alone convicts nobody (Korea is 0% covered at year-ends)."""
+    cdx = _pl_cdx([("005930.KS", d, 100.0) for d in ["2020-01-01", "2020-04-01"]])
+    assert dm.pre_listing_rows(cdx, _grid(_YE, {})) == []
+
+
+def test_only_the_LEADING_run_counts_and_interior_repeats_are_left_alone():
+    q = ["2019-01-01", "2019-04-01", "2019-07-01", "2019-10-01"]
+    cdx = _pl_cdx([("X", d, p) for d, p in zip(q, [5.0, 6.0, 6.0, 7.0])])
+    assert dm.leading_price_runs(cdx) == {}
+    # orientation-free: a newest-first frame finds the same run
+    cdx2 = _pl_cdx([("Y", d, p) for d, p in zip(q[::-1], [9.0, 3.0, 3.0, 3.0])])
+    assert sorted(dm.leading_price_runs(cdx2)["Y"]) == [1, 2, 3]
+
+
+def test_drop_pre_listing_rows_removes_both_frames_so_stage1_cannot_read_the_stamp():
+    """Stage-1 metrics are precomputed in BoMetric_df, so blanking cdx alone would leave the
+    stamped price in every Stage-1 ratio.  Both frames lose the convicted (source, date)."""
+    q = ["2022-07-01", "2022-10-01", "2023-01-01"]
+    cdx = _pl_cdx([("TORO", d, p) for d, p in zip(q, [7.97, 7.97, 1.86])]
+                  + [("KEEP", "2022-07-01", 10.0), ("KEEP", "2022-10-01", 11.0)])
+    bm = pd.DataFrame({"source": ["TORO"] * 3 + ["KEEP"] * 2,
+                       "date": q + ["2022-07-01", "2022-10-01"], "mEarningsYield": 1.0})
+    c2, b2, gone = dm.drop_pre_listing_rows(cdx, bm, _grid(_YE, {"TORO": "2023-12-29"}))
+    assert list(c2["source"]) == ["TORO", "KEEP", "KEEP"]
+    assert list(zip(b2["source"], b2["date"])) == [("TORO", "2023-01-01"),
+                                                   ("KEEP", "2022-07-01"),
+                                                   ("KEEP", "2022-10-01")]
+    assert len(gone) == 2 and set(gone["source"]) == {"TORO"}
+
+
+def test_merge_drops_pre_listing_rows_of_a_LIVE_name():
+    """TORO is a live-panel name, so the check runs on the MERGED frames, both cohorts."""
+    dmdic = _mini_dmdic()
+    live = dmdic["cdx_df"]
+    extra = pd.DataFrame([dict(live.iloc[0], source="LIVEA", date=d, price=p)
+                          for d, p in [("2022-07-01", 7.97), ("2022-10-01", 7.97),
+                                       ("2023-01-01", 1.86)]])
+    dmdic["cdx_df"] = extra.reset_index(drop=True)
+    dmdic["BoMetric_df"] = pd.DataFrame([dict(dmdic["BoMetric_df"].iloc[0], source="LIVEA",
+                                              date=d) for d in extra["date"]])
+    out, stats = dm.merge_dead_into_dmdic(
+        dmdic, {"ZZZ": _synthetic_entity()}, _registry(), as_of="2020-12-31",
+        listing_grid=_grid(_YE, {"LIVEA": "2023-12-29"}))
+    live_rows = out["cdx_df"][out["cdx_df"]["source"] == "LIVEA"]
+    assert list(pd.to_datetime(live_rows["date"])) == [pd.Timestamp("2023-01-01")]
+    assert stats["pre_listing_rows_dropped"] == 2 and stats["pre_listing_sources"] == 1
+
+
+def test_a_long_run_is_not_a_pre_listing_backfill():
+    """HTZ / CBL / NE: 50+ rows of one price before a re-emergence on the same ticker.  A
+    prospectus carries at most 12 quarters of statements, so a longer run traded as
+    something else and is acquitted."""
+    q = pd.date_range("2016-01-01", periods=14, freq="QS").strftime("%Y-%m-%d").tolist()
+    cdx = _pl_cdx([("HTZ", d, 26.99) for d in q[:13]] + [("HTZ", q[13], 20.0)])
+    assert dm.pre_listing_rows(cdx, _grid(_YE, {"HTZ": "2021-12-31"})) == []
+
+
+def test_a_dead_name_past_its_registry_ipoDate_is_never_convicted():
+    """POLY: listed 1994, ticker PLT until 2019, so the grid has no POLY price before 2019.
+    For a delisted name the registry ipoDate is the listing test."""
+    q = ["2017-01-01", "2017-04-01", "2018-01-01", "2019-04-01"]
+    cdx = _pl_cdx([("POLY", d, p) for d, p in zip(q, [31.16, 31.16, 31.16, 40.0])])
+    grid = _grid(_YE, {"POLY": "2019-12-31"})
+    assert sorted(dm.pre_listing_rows(cdx, grid)) == [0, 1, 2]
+    assert dm.pre_listing_rows(cdx, grid, ipo_dates={"POLY": pd.Timestamp("1994-01-20")}) == []
+
+
+def test_pit_universe_live_side_drops_instrument_lines_from_an_old_panel():
+    dmdic = _mini_dmdic()
+    dmdic["Tickers_df"] = pd.DataFrame({"symbol": ["LIVEA", "HBANM"],
+                                        "name": ["Live A Inc.", "Huntington Bancshares"],
+                                        "exchangeShortName": ["NYSE", "NASDAQ"]})
+    dmdic["cdx_df"] = pd.concat([dmdic["cdx_df"], dmdic["cdx_df"].assign(source="HBANM")],
+                                ignore_index=True)
+    assert dm.pit_universe(dmdic, _registry(), as_of="2020-12-31",
+                           exchange_filter=dm.ALL_EXCHANGES).count("HBANM") == 0

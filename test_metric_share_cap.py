@@ -1606,19 +1606,25 @@ def test_a_SAVED_PANEL_RAISES_NOBODY_and_the_pre_ruling_RULE_WOULD_HAVE(relpath,
 
 
 #  --- THE WEIGHT TRANSFER -------------------------------------------------------------- #
+#  The thesis transfer is asserted on the vector it was applied to: the block-model set, which
+#  is also the DEPLOYED set (ACTIVE_WEIGHT_SET == WEIGHT_SET_PRE_UE).  It is read by name so the
+#  assertion keeps its meaning if the unusual-earnings CANDIDATE set (scoringWeights B.5c, which
+#  replaces the N block on top of that vector) is ever deployed -- pinned in
+#  test_unusual_earnings.py.
+_TRANSFER_SHIPPED = sw.WEIGHT_SETS[sw.WEIGHT_SET_PRE_UE]
 
 def test_transfer_preserves_sum_abs_exactly():
     """Sigma|w| = 1.000000 must survive the transfer EXACTLY, not to a tolerance: every
     published AggScore range rests on it and `_validate()` asserts it at import."""
-    assert sw.sum_abs(sw.DEPLOYED) == 1.0
+    assert sw.sum_abs(_TRANSFER_SHIPPED) == 1.0
     assert sw.sum_abs(sw.DEPLOYED_DERIVED) == 1.0
 
 
 def test_only_two_metrics_move_and_they_move_by_equal_and_opposite_amounts():
     """The point of a targeted transfer over a block-budget move: no third metric shifts as
     a side effect.  Asserted structurally, so it holds whatever delta is chosen."""
-    moved = {k: sw.DEPLOYED[k] - sw.DEPLOYED_DERIVED[k]
-             for k in sw.METRIC_KEYS if sw.DEPLOYED[k] != sw.DEPLOYED_DERIVED[k]}
+    moved = {k: _TRANSFER_SHIPPED[k] - sw.DEPLOYED_DERIVED[k]
+             for k in sw.METRIC_KEYS if _TRANSFER_SHIPPED[k] != sw.DEPLOYED_DERIVED[k]}
     assert set(moved) == set(sw.THESIS_TRANSFER)
     assert len(moved) == 2
     assert sum(moved.values()) == pytest.approx(0.0, abs=1e-15)
@@ -1628,9 +1634,9 @@ def test_only_two_metrics_move_and_they_move_by_equal_and_opposite_amounts():
 def test_transfer_holds_the_thesis_margin_today():
     """`earnYield` must remain the largest single |w| in the general vector.  The transfer
     narrows this margin deliberately; the invariant is that it does not cross it."""
-    largest = max(sw.DEPLOYED, key=lambda k: abs(sw.DEPLOYED[k]))
+    largest = max(sw.DEPLOYED, key=lambda k: abs(_TRANSFER_SHIPPED[k]))
     assert largest == sw.THESIS_METRIC
-    assert abs(sw.DEPLOYED['earnYield']) > abs(sw.DEPLOYED['incomeQuality'])
+    assert abs(_TRANSFER_SHIPPED['earnYield']) > abs(_TRANSFER_SHIPPED['incomeQuality'])
 
 
 def test_the_post_D3_margin_is_now_NEGATIVE_and_that_is_recorded_not_asserted_away():
@@ -1642,7 +1648,7 @@ def test_the_post_D3_margin_is_now_NEGATIVE_and_that_is_recorded_not_asserted_aw
     asserting that the current vector is broken -- `test_transfer_holds_the_thesis_margin_today`
     covers that and passes."""
     post_d3_earn_yield = 0.39 * sw.GENERAL_BUDGETS['P'] + sw.THESIS_TRANSFER['earnYield']
-    assert post_d3_earn_yield < sw.DEPLOYED['incomeQuality'], (
+    assert post_d3_earn_yield < _TRANSFER_SHIPPED['incomeQuality'], (
         'the post-D3 margin has become positive again -- B.5b/B.6 say it is negative. If a '
         'budget moved to fix that, update BOTH notes; do not delete this test.')
 
@@ -1701,9 +1707,9 @@ def test_the_delta_is_what_moves_the_e2_pins_and_this_file_no_longer_claims_othe
     test -- which names the other file -- instead of only breaking three assertions in a file
     the editor was told they would not have to touch."""
     delta = sw.THESIS_TRANSFER_DELTA
-    ey = abs(sw.DEPLOYED['earnYield'])
-    iq = abs(sw.DEPLOYED['incomeQuality'])
-    ch = abs(sw.DEPLOYED['CycleHeat'])
+    ey = abs(_TRANSFER_SHIPPED['earnYield'])
+    iq = abs(_TRANSFER_SHIPPED['incomeQuality'])
+    ch = abs(_TRANSFER_SHIPPED['CycleHeat'])
 
     #  the three pins, in the order they appear in test_e2_weight_vector.py
     assert ey / iq == pytest.approx(1.1532, abs=5e-4), \

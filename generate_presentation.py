@@ -46,6 +46,12 @@ from html import escape
 import argparse
 import logging
 
+#  The deployed weights and the fixed-ruler constants, read for the ORIENTATION chips so a chip
+#  cannot quote a stale weight again (the CycleHeat chip said w=-0.080 for months).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import scoringWeights as sw
+import stage2_metrics as sm
+
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(message)s')
 log = logging.getLogger(__name__)
@@ -81,6 +87,8 @@ PLAYBOOK_METRICS = [
     #  `navPerShareGrowth` (FIN-1's R Tier 1).  See reviewReference for the proxy caveat that
     #  must travel with the second one.
     'interestCoverage', 'navPerShareGrowth',
+    #  2026-12-16: the unusual-earnings pair (scoringWeights B.5c) -- both dimensionless.
+    'earningsVsHistory', 'nonOperatingShare',
 ]
 
 COHORTS = ['REIT', 'Mining', 'InvestmentVehicle', 'FinManager', 'BalanceSheetFin']
@@ -161,6 +169,11 @@ SECTION_G_METRICS = [
     ('FCF/Share Growth',    None,                      'freeCashFlowPerShareGrowth', 'pct'),
     ('Moat Score',          None,                      'moatScore',                  'ratio'),
     ('CycleHeat',           None,                      'CycleHeat',                  'ratio'),
+    #  2026-12-16: the unusual-earnings pair -- no cdx column; the marker is the reviewReference
+    #  raw pool value (the same shared function the scorer calls): MEASURED only -- blank with
+    #  its reason when unmeasurable, never the scoring fill (delta review D-2).
+    ('Earnings vs History', None,                      'earningsVsHistory',          'ratio'),
+    ('Non-operating Share', None,                      'nonOperatingShare',          'ratio'),
 ]
 
 # ============================================================================
@@ -1115,6 +1128,14 @@ _EXT_CDX_COLS = ['date', 'revenue', 'operatingIncome', 'freeCashFlow', 'netIncom
 #                                            with a same-named raw metric (e.g. RoA).
 # CRITICAL (see spec SIGN-FLIP): the four moat components SGAtoGP/DeptoGP/CapExtoEarnings/
 # TLtoEquity are stored as (threshold - ratio), so a HIGHER value is GOOD -> '↑ better'.
+def _weight_chip(metric, scored_text):
+    """The orientation text for a metric whose weight may be 0 in the DEPLOYED set: a w = 0
+    metric is computed and shown for context but does not score, and the chip says so rather
+    than quoting a direction the score does not act on."""
+    w = float(sw.DEPLOYED[metric])
+    return 'context only, not scored (w=0)' if w == 0.0 else '%s (w=%+.3f)' % (scored_text, w)
+
+
 ORIENTATION = {
     # -- Composites --
     # RANGE-FREE on purpose (domain S7): the old 'emp -0.47...0.40' band was measured on the
@@ -1164,8 +1185,20 @@ ORIENTATION = {
                      'apply to it — treat as relative-only pending a fix'),
     'Piotroski':    ('0–9 (≥7 strong, ≤3 weak)', '↑ better',
                      'count of 9 fundamental-improvement tests'),
-    'CycleHeat':    ('[−3,3]', '↓ better (penalized, w=−0.080)',
+    #  The chip used to quote w=−0.080, stale since the block model gave −0.085 on 2026-08-10.
+    #  The weight is now read from scoringWeights.DEPLOYED (and may be 0 under a candidate set).
+    'CycleHeat':    ('[−3,3]', _weight_chip('CycleHeat', '↓ better'),
                      'EPS heat vs the stock’s own history; high = late-cycle risk'),
+    'earningsVsHistory': ('0 = own median year (blank if not measurable)',
+                          _weight_chip('earningsVsHistory',
+                                       '↓ better (penalized above %.2f)' % sm.EVH_RULER_X0),
+                          'trailing-year net income vs the company’s own median prior year, '
+                          'in units of its typical annual |NI|; high = windfall / peak year'),
+    'nonOperatingShare': ('share of pre-tax income',
+                          _weight_chip('nonOperatingShare',
+                                       '↓ better (penalized above %.2f)' % sm.NONOP_RULER_X0),
+                          '(pre-tax − operating income)/|pre-tax|; high = profit from '
+                          'gains / one-offs below the operating line'),
     # -- Stage-2 valuation/quality (raw-level, Sections C / G) --
     'currentRatio': ('≥1.5 healthy', '↑ better',
                      'current assets / current liabilities — short-term liquidity'),
@@ -1352,6 +1385,9 @@ VERDICT_GRAY = {
     'effective_tax', 'dso', 'inv_days', 'returnOnEquity', 'RoA', 'revenueGrowth',
     'freeCashFlowPerShareGrowth', 'net_debt_ebitda', 'CycleHeat', 'AggScore', 'moatScore',
     'p_ffo', 'ffo_per_share', 'ltv', 'nav',
+    #  No honest standalone traffic-light: both are scored on a fixed ruler against the
+    #  screened universe, and the score column already says how much they cost.
+    'earningsVsHistory', 'nonOperatingShare',
 }
 # Moat comparators are stored as (value − threshold) [or (threshold − value) for the four
 # "lower is better" ones], so 0 IS the bar. The 🟡 "sitting on its bar" band must therefore be
@@ -2593,6 +2629,15 @@ class PresentationBuilder:
             '</div>'
         )
 
+    def ue_reason(self, ticker, metric):
+        """'' or why an unusual-earnings value is blank (reviewReference `<metric>_reason`)."""
+        ra = self.raw_all
+        col = metric + '_reason'
+        if ra is None or ticker not in ra.index or col not in ra.columns:
+            return ''
+        v = ra.loc[ticker, col]
+        return '' if (v is None or (isinstance(v, float) and np.isnan(v))) else str(v)
+
     def raw_metric(self, ticker, metric):
         """Raw reviewReference playbook value for a ticker (Altman-Z, FCF yield, ...)."""
         ra = self.raw_all
@@ -3286,7 +3331,7 @@ class PresentationBuilder:
                 <table class="metrics-table">
                     <tr><td><strong>Net Debt/EBITDA (ann.)</strong></td><td>{ratio_format(net_debt_ebitda)}x {nde_bar}</td><td>annual EBITDA · trailing EBITDA distorts cyclicals</td></tr>
                     <tr><td><strong>Free Cash Flow</strong></td><td>{ratio_format(fcf)}</td><td>latest Q (currency, no bar)</td></tr>
-                    <tr><td><strong>CycleHeat</strong> {orient_chip('CycleHeat')}</td><td>{ratio_format(cycleheat)} {ch_bar}</td><td>strong signal</td></tr>
+                    <tr><td><strong>CycleHeat</strong> {orient_chip('CycleHeat')}</td><td>{ratio_format(cycleheat)} {ch_bar}</td><td>{'context only (w = 0)' if sw.DEPLOYED['CycleHeat'] == 0 else 'scored penalty'}</td></tr>
                 </table>
                 <div class="gap-note">[AISC, cost-curve, reserve-life not obtainable from filter data]</div>
             </div>
@@ -3672,6 +3717,11 @@ class PresentationBuilder:
         for label, _cdx_col, pool_metric, fmt in SECTION_G_METRICS:
             marker = ticker_markers.get(pool_metric, np.nan)
             val_str = pct_format(marker) if fmt == 'pct' else ratio_format(marker)
+            #  AN UNMEASURABLE CELL SAYS WHY (delta review D-2): the unusual-earnings pair is
+            #  blank when it could not be measured; the reason replaces the bare dash.
+            _why = self.ue_reason(ticker, pool_metric)
+            if _why and not np.isfinite(safe_float(marker)):
+                val_str = '— <span class="gap-inline">(not measured: %s)</span>' % _why
             vf = self._vf(ev, pool_metric)
             chip = orient_chip(pool_metric)
             # Financial-cohort suppression (rule 3): gross margin is meaningless for

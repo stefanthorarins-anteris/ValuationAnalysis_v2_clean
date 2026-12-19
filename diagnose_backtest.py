@@ -13,6 +13,18 @@ import pickle
 import glob
 from datetime import datetime
 
+
+def _slice_available(bm, cdx, D):
+    """(bm, cdx) as they stood at D under the PUBLICATION-date rule -- see
+    backtest_unified._slice_available / baseline_tools/stage2_pit.slice_available."""
+    import os
+    import sys
+    bt_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "baseline_tools")
+    if bt_dir not in sys.path:
+        sys.path.append(bt_dir)          # appended: root modules keep precedence
+    import stage2_pit
+    return stage2_pit.slice_available(bm, cdx, D)
+
 def load_data():
     """Load the most recent BoMetric pickle."""
     files = glob.glob('Bometric_dic*.pickle') + glob.glob('BoMetric_dic*.pickle')
@@ -232,8 +244,8 @@ def investigate_ols_failure(dmdic):
     buy_year = max_date.year - 3
     buy_date = pd.Timestamp(f"{buy_year}-12-31")
     
-    bm_at_buy = BoMetric_df[BoMetric_df['date'] <= buy_date]
-    cdx_at_buy = cdx_df[cdx_df['date'] <= buy_date]
+    #  Publication-date rule (delta review D-5): a statement counts once it was filed.
+    bm_at_buy, cdx_at_buy = _slice_available(BoMetric_df, cdx_df, buy_date)
     
     print(f"\nAt buy date ({buy_date.date()}):")
     print(f"  BoMetric rows: {len(bm_at_buy):,}")

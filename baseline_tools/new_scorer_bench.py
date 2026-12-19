@@ -148,8 +148,17 @@ _BENCH_EXCLUDED = {
     #  2026-08-06, same premise and the same enforced assertion: FIN-1's R-block Tier-1
     #  carrier, w = 0.000 in the general vector.
     "navPerShareGrowth":  "FIN-1-only instrument; no general-pool weight, no CFG channel",
+    #  2026-12-16: zero in the BLOCK-MODEL set this bench reads (see `_deployed` below).
+    "earningsVsHistory":  "no CFG channel; weighted only in the unusual-earnings set",
+    "nonOperatingShare":  "no CFG channel; weighted only in the unusual-earnings set",
 }
-_deployed = sw.deployed_weights()
+#  THE BLOCK-MODEL SET, BY NAME, SINCE 2026-12-16.  This bench's 18 CFG channels are the
+#  block-model metrics.  That set IS the deployed one today (ACTIVE_WEIGHT_SET ==
+#  WEIGHT_SET_PRE_UE); it is named rather than read through `DEPLOYED` so the bench keeps
+#  benching the block model if the unusual-earnings CANDIDATE set (scoringWeights B.5c) is ever
+#  deployed -- that set zeroes two of these channels (CycleHeat, EPStoEPSmean) and weights two
+#  the bench has no channel for.  Benching it needs new CFG channels, not a silent drop.
+_deployed = sw.weight_set(sw.WEIGHT_SET_PRE_UE)
 for _k, _why_excluded in _BENCH_EXCLUDED.items():
     assert float(_deployed[_k]) == 0.0, (
         "new_scorer_bench excludes %r (%s) on the premise that it carries w = 0.000 in "
@@ -198,7 +207,7 @@ def ewma_levels(panel, D):
     EWMA over trailing quarters (newest first), per-channel h, T=min(3h,avail),
     NaN-skipping with weight renormalization."""
     D = pd.Timestamp(D)
-    sub = panel[panel["date"] <= D].copy()
+    sub = mvm.asof(panel, D).copy()          # rows PUBLIC by D (review F2-1)
     sub = sub.sort_values(["source", "date"], ascending=[True, False])
     sub["_q"] = sub.groupby("source").cumcount()          # 0 = newest
     src = sub["source"]
@@ -320,7 +329,7 @@ def old_composite(panel, D, lag_days=0):
     universe (two-stage funnel collapsed -- IC compares ranking signal, not the
     100-name selection).  Includes marketCapRevQuants + priceGrowth as-coded."""
     D = pd.Timestamp(D) - pd.Timedelta(days=lag_days)
-    sub = panel[panel["date"] <= D].copy()
+    sub = mvm.asof(panel, D).copy()          # rows PUBLIC by D (review F2-1)
     sub = sub.sort_values(["source", "date"], ascending=[True, False])
     sub["_q"] = sub.groupby("source").cumcount()
     src = sub["source"]
@@ -496,6 +505,9 @@ def check1(panel, real, use_real=True, lag_days=0):
             if use_real:
                 ret = real_fwd(real, b, ev)
             else:
+                #  RECONSTRUCTED return leg (panel price), cut on the row date like
+                #  real_ic._price_xs -- a price, not a filed figure; exempt in
+                #  test_publication_lag.
                 px = panel[panel["date"] <= pd.Timestamp(b)].groupby("source").tail(1).set_index("source")["_price"]
                 pxe = panel[panel["date"] <= pd.Timestamp(ev)].groupby("source").tail(1).set_index("source")["_price"]
                 ret = (pxe / px - 1).replace([np.inf, -np.inf], np.nan)

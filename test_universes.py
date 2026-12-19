@@ -541,12 +541,21 @@ def test_rule_C_is_PAIRWISE_so_the_warrants_sibling_must_stay_in_the_universe():
         both.copy(), verbose=False, log_csv=False)['symbol'])
     assert kept_both == {'GIPR'}, 'with the sibling present the warrant must go'
 
+    #  RULE C IS STILL PAIRWISE -- without the sibling it cannot fire, and that is asserted on
+    #  the frame with the exchange column removed, where rule D (the US fifth-letter issue
+    #  code, 2026-12-16) has nothing to read.
     alone = both[both['symbol'] == 'GIPRW'].reset_index(drop=True)
     kept_alone = set(gdg.filter_non_common_instruments(
-        alone.copy(), verbose=False, log_csv=False)['symbol'])
+        alone.drop(columns=['exchangeShortName']).copy(), verbose=False,
+        log_csv=False)['symbol'])
     assert kept_alone == {'GIPRW'}, (
-        'documented behaviour: WITHOUT the sibling, rule C cannot fire and the warrant '
-        'survives -- this is why GIPR must remain a member')
+        'documented behaviour: WITHOUT the sibling, rule C cannot fire')
+    #  ...and WITH the exchange, rule D now removes the lone warrant.  This used to be
+    #  asserted the other way ("the warrant survives"): it was the hole that let SPAC W/U/R
+    #  lines and GAINM into the PIT universe, whose sibling commons are live and therefore
+    #  never in the delisted registry.
+    reason = gdg.non_common_reasons(alone)
+    assert list(reason) == ['us-issue-code:W']
 
     assert 'GIPR' in un.symbols('stock_TEST1'), (
         'GIPR was dropped from the test universe; the GIPRW filter-remove slot no longer '

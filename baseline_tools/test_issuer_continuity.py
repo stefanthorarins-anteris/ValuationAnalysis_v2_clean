@@ -509,10 +509,54 @@ def test_the_grid_is_CONSISTENT_with_every_row_in_the_shipped_table(real_ps):
     rows = {r["line"]: r for r in ic.verify_against_grid(real_ps)}
     assert set(rows) == {r["line"] for r in ic.CONTINUITY_TABLE}
     for line, r in rows.items():
-        assert r["line_priced_anchors"] > 0, "%s prices nothing; the row cannot apply" % line
-        assert r["line_last_priced"] < real_ps.anchors[-1], (
+        #  A line that prices NOTHING is valid only when its successor carries the history
+        #  (RDS-A -> SHEL, ATD-B.TO -> ATD.TO); `compute_returns` follows it from the no_buy
+        #  branch.  Otherwise the row cannot apply.
+        assert r["line_priced_anchors"] > 0 or r["successor_priced_anchors"] > 0, (
+            "%s prices nothing and has no priced successor; the row cannot apply" % line)
+        assert not r["line_priced_anchors"] or r["line_last_priced"] < real_ps.anchors[-1], (
             "%s still prices at the last anchor -- the row is stale" % line)
         if r["successor"]:
             assert r["covers_the_gap"], (
                 "%s -> %s: the successor does not price past the line's last anchor, so the "
                 "row can only ever produce INDETERMINATE" % (line, r["successor"]))
+
+
+class _Grid:
+    def __init__(self, lut):
+        self._lut = lut
+
+    def price(self, t, a):
+        return self._lut.get((t, a))
+
+    def last_before(self, t, a):
+        return None
+
+
+def test_splice_row_uses_old_buy_leg_and_successor_eval_leg_at_the_stated_ratio():
+    row = {"line": "OLD", "successor": "NEW", "event": "ticker change", "reason": "r",
+           "evidence": "e", "source": "s", "currency": "", "ratio": 1.0, "splice": True}
+    cmap = ic.load([row])
+    g = _Grid({("OLD", "2022-12-30"): 25.70, ("NEW", "2025-12-31"): 12.08})
+    r = ic.resolve("OLD", "2022-12-30", "2025-12-31", g, cmap)
+    assert r["kind"] == "continued" and r["total_return"] == pytest.approx(12.08 / 25.70 - 1)
+    #  the successor's OWN legs still win when both exist
+    g2 = _Grid({("OLD", "2022-12-30"): 25.70, ("NEW", "2022-12-30"): 20.0, ("NEW", "2025-12-31"): 12.08})
+    assert ic.resolve("OLD", "2022-12-30", "2025-12-31", g2, cmap)["total_return"] == pytest.approx(12.08 / 20 - 1)
+
+
+def test_splice_across_currencies_is_refused():
+    row = {"line": "OLD.TO", "successor": "NEW", "event": "x", "reason": "r", "evidence": "e",
+           "source": "s", "currency": "CAD -> USD", "ratio": 1.0, "splice": True}
+    with pytest.raises(ValueError):
+        ic.load([row])
+
+
+def test_no_buy_line_is_followed_onto_a_successor_that_prices_both_legs():
+    import returns_core as rc
+    row = {"line": "RDSA", "successor": "SHELX", "event": "rename", "reason": "r",
+           "evidence": "e", "source": "s", "currency": ""}
+    g = _Grid({("SHELX", "2018-12-31"): 42.12, ("SHELX", "2021-12-31"): 36.44})
+    out = rc.compute_returns(["RDSA"], "2018-12-31", "2021-12-31", g, continuity=ic.load([row]))
+    assert out.loc[0, "status"] == rc.STATUS_OK
+    assert out.loc[0, "total_return"] == pytest.approx(36.44 / 42.12 - 1)

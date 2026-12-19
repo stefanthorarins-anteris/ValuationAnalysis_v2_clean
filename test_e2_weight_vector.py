@@ -30,6 +30,15 @@ import pytest
 import scoringWeights as sw
 import stage2_metrics as s2m
 
+#  THE BLOCK-MODEL VECTOR -- block model + the CEO's thesis transfer -- and STILL THE DEPLOYED SET
+#  (ACTIVE_WEIGHT_SET == WEIGHT_SET_PRE_UE, pinned in test_scoring_weights_single_source).  The
+#  unusual-earnings replacement (scoringWeights B.5c) is a named CANDIDATE set that zeroes the N
+#  block's two members and adds `earningsVsHistory` / `nonOperatingShare`; it is NOT deployed.
+#  Every assertion in this file is about the BLOCK MODEL and the thesis transfer, so it reads
+#  that set by name (its meaning survives a future switch).  B.5c itself is pinned in
+#  test_unusual_earnings.py, and the margin assertions below are made on BOTH vectors.
+_BLOCK_SHIPPED = sw.WEIGHT_SETS[sw.WEIGHT_SET_PRE_UE]
+
 
 # --------------------------------------------------------------------------- #
 #  A.  the general vector                                                     #
@@ -91,7 +100,7 @@ def test_the_N_re_budget_hit_the_TARGET_and_paid_for_it_PROPORTIONALLY():
     the same 0.017466 would pass a "CycleHeat == -0.085" assertion and fail this one -- and it
     would silently move the thesis margin and Rule PROP's residual split with it.
     """
-    assert sw.DEPLOYED['CycleHeat'] == pytest.approx(-sw.CYCLEHEAT_TARGET_W, abs=1e-15)
+    assert _BLOCK_SHIPPED['CycleHeat'] == pytest.approx(-sw.CYCLEHEAT_TARGET_W, abs=1e-15)
     assert sw.GENERAL_BUDGETS['N'] == pytest.approx(sw.CYCLEHEAT_TARGET_W * 5.0 / 3.0,
                                                     abs=1e-15)
     #  ONE factor, on every non-N block.  `_POST_S_BUDGETS` is the pre-ruling table.
@@ -137,11 +146,11 @@ def test_the_SHIPPED_vector_is_the_derived_one_plus_the_CEO_TRANSFER_AND_NOTHING
     for metric, delta in sw.THESIS_TRANSFER.items():
         expected[metric] += delta
     for metric in sw.METRIC_KEYS:
-        assert sw.DEPLOYED[metric] == expected[metric], metric
-    moved = [k for k in sw.METRIC_KEYS if sw.DEPLOYED[k] != sw.DEPLOYED_DERIVED[k]]
+        assert _BLOCK_SHIPPED[metric] == expected[metric], metric
+    moved = [k for k in sw.METRIC_KEYS if _BLOCK_SHIPPED[k] != sw.DEPLOYED_DERIVED[k]]
     assert moved == [k for k in sw.METRIC_KEYS if k in sw.THESIS_TRANSFER]
     #  and it is a TRANSFER, so the norm is untouched -- exactly, not to a tolerance
-    assert sw.sum_abs(sw.DEPLOYED) == sw.sum_abs(sw.DEPLOYED_DERIVED) == 1.0
+    assert sw.sum_abs(_BLOCK_SHIPPED) == sw.sum_abs(sw.DEPLOYED_DERIVED) == 1.0
 
 
 def test_the_six_zeros_are_the_ones_they_should_be():
@@ -149,10 +158,14 @@ def test_the_six_zeros_are_the_ones_they_should_be():
     FIN-1-only columns carry no general-pool weight.  `navPerShareGrowth` joined them on
     2026-08-06: book-value-per-share growth is FIN-1's R-block thesis test, and for an
     operating company book value is a residual rather than the thesis (scoringWeights D.4)."""
-    zeros = {k for k, v in sw.DEPLOYED.items() if v == 0.0}
+    #  ...plus, in the block-model vector, the two unusual-earnings metrics (2026-12-16): they
+    #  carry weight only in the named set that replaces N (scoringWeights B.5c).
+    zeros = {k for k, v in _BLOCK_SHIPPED.items() if v == 0.0}
     assert zeros == set(sw.DELIBERATELY_ZEROED) | {'shareCountChange',
                                                    'longTermDebtChange',
-                                                   'navPerShareGrowth'}
+                                                   'navPerShareGrowth',
+                                                   'earningsVsHistory',
+                                                   'nonOperatingShare'}
 
 
 def test_sigma_abs_w_is_EXACTLY_one_in_float():
@@ -160,7 +173,7 @@ def test_sigma_abs_w_is_EXACTLY_one_in_float():
     decimals (0.26/3, 0.26/12, 0.086*2/3, 0.086/3, 0.05*2/3, 0.05/3) are why the vector must
     be COMPUTED -- transcribing the display column gives 0.9999 and `_validate()` halts every
     import."""
-    assert sw.sum_abs(sw.DEPLOYED) == 1.0
+    assert sw.sum_abs(_BLOCK_SHIPPED) == 1.0
 
 
 def _spend_by_block(vector):
@@ -199,7 +212,7 @@ def test_the_TRANSFER_BREAKS_the_block_budget_identity_and_that_is_the_price_of_
     is asserted EXACTLY, per block, so the deviation stays exactly one transfer wide: if
     a second post-derivation adjustment ever appears, this fails and names the block."""
     derived = _spend_by_block(sw.DEPLOYED_DERIVED)
-    shipped = _spend_by_block(sw.DEPLOYED)
+    shipped = _spend_by_block(_BLOCK_SHIPPED)
     expected_drift = {}
     for metric, delta in sw.THESIS_TRANSFER.items():
         block = sw.GENERAL_ASSIGNMENT[metric][0]
@@ -221,8 +234,11 @@ def test_CycleHeat_is_still_NEGATIVE():
     """The one sign in the vector, and it has survived every re-weighting: a hot late-cycle
     EPS is a PENALTY.  Cheap to assert, catastrophic to get wrong -- an inverted CycleHeat
     ranks the hottest names first."""
-    assert sw.DEPLOYED['CycleHeat'] < 0
+    #  In the BLOCK-MODEL vector, which is the deployed one -- so DEPLOYED is strictly negative
+    #  too.  Only the unusual-earnings CANDIDATE set (B.5c, not deployed) zeroes it.
+    assert _BLOCK_SHIPPED['CycleHeat'] < 0
     assert sw.GENERAL_ASSIGNMENT['CycleHeat'][3] == -1
+    assert sw.DEPLOYED['CycleHeat'] < 0
 
 
 # --------------------------------------------------------------------------- #
@@ -242,9 +258,15 @@ def test_earnYield_is_the_LARGEST_single_weight_in_the_general_vector():
     0.880/0.914 and the margin is invariant.  It is asserted anyway -- a flat or hand-picked
     take of the same 0.034 would have moved it, so the invariance is a consequence of the
     METHOD, not a fact about the numbers."""
-    ey = abs(sw.DEPLOYED[sw.THESIS_METRIC])
-    other = _largest_other(sw.DEPLOYED, sw.THESIS_METRIC)
+    ey = abs(_BLOCK_SHIPPED[sw.THESIS_METRIC])
+    other = _largest_other(_BLOCK_SHIPPED, sw.THESIS_METRIC)
     assert ey > other, (ey, other)
+    #  AND IN THE CANDIDATE unusual-earnings SET: `earningsVsHistory` at 0.100 is the
+    #  runner-up there, still below `earnYield` 0.1136 (1.136x).
+    _ue = sw.WEIGHT_SETS[sw.WEIGHT_SET_UE]
+    assert abs(_ue[sw.THESIS_METRIC]) > _largest_other(_ue, sw.THESIS_METRIC)
+    assert _largest_other(_ue, sw.THESIS_METRIC) == pytest.approx(
+        abs(_ue['earningsVsHistory']), abs=1e-15)
     #  UNCHANGED THROUGH THE 2026-08-10 N RE-BUDGET TOO, for the same reason: `earnYield` and
     #  `incomeQuality` are both non-N, so both scale by 0.98005780 and the ratio is invariant.
     #  Asserted anyway -- the invariance is a property of the METHOD (a proportional take),
@@ -262,9 +284,9 @@ def test_earnYield_is_the_LARGEST_single_weight_in_the_general_vector():
     #  the gap to the cycle metric from 1.638x to 1.407x, so this is now the assertion that
     #  would catch a further N increase quietly making the cycle the largest weight -- which
     #  is exactly what it already did in the Mining cohort (see the Mining exemption test).
-    assert other == pytest.approx(abs(sw.DEPLOYED['incomeQuality']), abs=1e-15)
+    assert other == pytest.approx(abs(_BLOCK_SHIPPED['incomeQuality']), abs=1e-15)
     #  and the gap to the cycle metric narrowed again with the transfer, 1.4071 -> 1.3365.
-    assert ey / abs(sw.DEPLOYED['CycleHeat']) == pytest.approx(1.3365, abs=5e-4)
+    assert ey / abs(_BLOCK_SHIPPED['CycleHeat']) == pytest.approx(1.3365, abs=5e-4)
 
 
 def test_the_margin_SURVIVES_the_D3_fix_and_this_is_the_forward_trap():
@@ -679,7 +701,12 @@ def test_the_allow_list_is_TIED_to_the_weight_vector_now():
     #  and `EPStoEPSmean`, and `CycleHeat` is `_ALLOW_LIST_EXEMPT`, so the page explains 0.6pp
     #  LESS of its own score.  That is the honest consequence of paying for the cycle block --
     #  not a regression in the page, which is unchanged.
+    #  2026-12-16: unchanged at 0.8946 with the block-model set deployed.  Under the CANDIDATE
+    #  unusual-earnings set it would read 0.9510 (N's weight moves off the exempt
+    #  `EPStoEPSmean` onto two allow-listed, dimensionless metrics) -- asserted too.
     assert covered['general'] == pytest.approx(0.8946, abs=0.005)
+    ue_cov = rr.allow_list_coverage(weights={'general': sw.WEIGHT_SETS[sw.WEIGHT_SET_UE]})
+    assert ue_cov['general'][0] == pytest.approx(0.9510, abs=0.005)
     #  and the residual is NAMED rather than merely tolerated
     for pool, (_cov, missing) in rr.allow_list_coverage().items():
         for m in missing:

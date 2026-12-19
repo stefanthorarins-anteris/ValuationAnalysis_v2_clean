@@ -466,6 +466,73 @@ BOUNDARY_LIMIT = {
         0.0, 'same limit, per row; unity test then yields -1.0 = FAIL, as today'),
 }
 
+#  {metric: (fill, why)} -- a value imputed AT SCORING (`stage2_metrics.scoring_fill`, called by
+#  both Stage-2 loops through `ue_metric_for_scoring`; until delta review D-2 it was inside the
+#  metric function), in the metric's own raw units, when the company has too little history for the metric to be defined (2026-12-16).
+#
+#  NOT A BOUNDARY LIMIT, and kept apart from BOUNDARY_LIMIT for that reason: a boundary is the
+#  metric's limiting value as an adverse input goes to its edge, while this is a declared
+#  PRICE FOR AN ABSENCE.  `earningsVsHistory` asks "is this year's net income unusually high
+#  against the company's own past", and a company with fewer than three prior years cannot be
+#  asked.  On the unusual-earnings diagnostic (reports/unusual-earnings-2026-12-16) those names
+#  were the worst group in the pool -- short-history names with few rows: median 36-month excess
+#  -0.636 against -0.152 for names that had the history -- so leaving them at the neutral fill
+#  would REWARD an absence the evidence says is adverse.  The owner's ruling: short history must
+#  cost, at the screened-universe 90th percentile of the metric.
+#
+#  WHY IN THE SHARED LOOP HELPER AND NOT IN THE NORMALISER: so the backtest sees it.  `stage2_pit`
+#  calls the same helper on the rows public at the anchor; a fill applied later in the live
+#  scorer only would be invisible to every backtest.
+#
+#  NO DOUBLE CHARGE.  Since D-2 the PUBLISHED raw cell is BLANK with a reason (the scoring frame
+#  holds the fill); `missing_data_fill_report` shows it as imputed but its `charged_weight_share`
+#  excludes a cell already priced at scoring, so the imputation ladder does not charge it again.  Recorded instead as a policy COUNT under RULE_SHORT_HISTORY_FILL, and per
+#  name through the metric's `reason=` out-parameter.
+#
+#  THE NUMBER.  2.341 = the 90th percentile of `earningsVsHistory` over every passed-veto pool
+#  name-anchor of the 2018-2022 backtest anchors (3,666 defined values of 5,142 rows; the
+#  diagnostic's ud_eval2.pkl).  On the metric's fixed ruler (x0 0.462, s 0.987 -- see
+#  postBoRank.FIXED_ONE_SIDED_RULER) that is a squash input of +1.90.  In-sample for those
+#  anchors; recorded, not tuned.
+SHORT_HISTORY_FILL = {
+    'earningsVsHistory': (
+        2.341, 'fewer than 3 valid prior annual blocks in total: filled at the '
+               'screened-universe p90 of the metric, so short history COSTS'),
+}
+
+#  {metric: (fill, why)} -- a value imputed INSIDE the metric when it is missing for a reason
+#  OTHER than short history: a vendor gap inside a counted year, a zero denominator, or a company
+#  with enough history whose newest year is not a valid block (2026-12-16, later).
+#
+#  WHY NOT THE NEUTRAL 0.  On a ONE-SIDED ruler 0 is the BEST score, and 62-83 of each backtest
+#  top-100 are charged on `earningsVsHistory`; a missing value at 0 was therefore a relative BONUS
+#  (RHI, a vendor gap, entered a 2022 top-20 at -137pp that way).  WHY NOT THE 90th PERCENTILE:
+#  that is the price of SHORT HISTORY, which the diagnostic found adverse; a data gap is not
+#  evidence of a windfall.  So: the TYPICAL CHARGE -- neither bonus nor penalty relative to the
+#  names that pay.
+#
+#  THE NUMBER.  1.1537 = the median `earningsVsHistory` among the CHARGED names (value > x0 =
+#  0.4616) of the same 5,142 passed-veto pool name-anchors that set x0/s/p90 (1,833 charged of
+#  3,666 defined; ud_eval2.pkl).  It equals the universe q75 by construction.  On the ruler it is
+#  a squash input of 0.70, zeta 0.683.  In-sample for the 2018-2022 anchors.
+MISSING_FILL = {
+    'earningsVsHistory': (
+        1.1537, 'missing for a reason other than short history (vendor gap, zero denominator, '
+                'no valid trailing year despite >= 3 prior years): filled at the TYPICAL CHARGE '
+                '-- the median value among charged names -- so a gap is neither bonus nor penalty'),
+    #  nonOperatingShare (review F4-1, 2026-12-19).  It returned NaN, and the one-sided ruler maps
+    #  NaN to 0 -- the BEST score -- so an unmeasurable share escaped the charge that ~half the
+    #  measured names pay (160 of 5,142 pool name-anchors, 3.1%, were undefined).  Same price as
+    #  earningsVsHistory's gap: the TYPICAL CHARGE.  0.0131 = the universe q75 of the 4,982
+    #  defined values (stage2_metrics.NONOP_RULER_* derivation), which is the median among the
+    #  charged names (value > x0 = the median) by the same construction as 1.1537 above.  On
+    #  the ruler: squash input 0.354.  No effect at weight 0 (the deployed set).
+    'nonOperatingShare': (
+        0.0131, 'not measurable (no valid trailing-year block, a missing leg, or zero pre-tax '
+                'income): filled at the TYPICAL CHARGE -- the median value among charged names '
+                '-- so it is neither the best score (NaN -> 0 on the one-sided ruler) nor a penalty'),
+}
+
 #  {metric: why it is refused instead} -- the escape clause of A1, exercised.
 REFUSED_NOT_IMPUTED = {
     #  ADDENDUM A2 gives this metric a boundary of -1.0 at the 34.4th percentile.  THAT IS
@@ -645,6 +712,11 @@ RULE_METRIC_GAPS = 'interior_gaps'
 RULE_CALENDAR_GAPS = 'calendar_gaps'
 RULE_BOUNDARY = 'boundary_imputed'
 RULE_REFUSED = 'refused_no_boundary'
+#  A value imputed AT SCORING for too little history (SHORT_HISTORY_FILL).  Counted here; the
+#  published cell is blank + reason, and the ladder does not charge it again (D-2).
+RULE_SHORT_HISTORY_FILL = 'short_history_filled'
+#  A value imputed AT SCORING for a DATA gap with enough history (MISSING_FILL).
+RULE_MISSING_TYPICAL_FILL = 'missing_filled_at_typical_charge'
 
 
 def window_verdict(values, w, key, rpy, tempcdx=None, structural_lag=0,

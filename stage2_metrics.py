@@ -84,6 +84,11 @@ WINDOW_CYCLEHEAT_BASE = 'cycleheat_base_nq'   # CYCLEHEAT_BASE_NQ -- a business 
 WINDOW_EPS_MEAN_BASE = 'eps_mean_base_nq'     # EPS_MEAN_BASE_NQ -- a business cycle
 WINDOW_POINT_IN_TIME = 'point_in_time'        # newest row only (+ a `rpy` YoY lag)
 WINDOW_NONE = 'none'                          # not a windowed quantity at all
+#  ONE-YEAR BLOCKS BY CALENDAR SPAN (annual_blocks): a trailing year and up to ANNUAL_BLOCKS_MAX
+#  prior years, each a sum over the rows whose covered spans total 365 +/- 45 days.  Deliberately
+#  NOT in `_WINDOWED_BASES`: the block's own span test IS its gap handling (a block that contains
+#  a filing gap overshoots 410 days and is invalid), so the row-coverage seam does not apply.
+WINDOW_ANNUAL_BLOCKS = 'annual_blocks'
 
 # --- frequency treatment: WHAT the reporting convention does to the value -------------
 # PER_QUARTER is the only one that produces a multiplicative factor (rp.per_quarter_factor:
@@ -103,7 +108,7 @@ _FREQ_TREATMENTS = (FREQ_PER_QUARTER, FREQ_SCALE_FREE, FREQ_YOY_WINDOW,
                     FREQ_SELF_NORMALISED, FREQ_ANNUAL_SUM, FREQ_PERIOD_SPAN,
                     FREQ_CORRECTED_UPSTREAM, FREQ_NOT_A_TIME_SERIES)
 _WINDOW_BASES = (WINDOW_SCORING, WINDOW_CYCLEHEAT_BASE, WINDOW_EPS_MEAN_BASE,
-                 WINDOW_POINT_IN_TIME, WINDOW_NONE)
+                 WINDOW_POINT_IN_TIME, WINDOW_NONE, WINDOW_ANNUAL_BLOCKS)
 
 #  key -> (window basis, frequency treatment, why the frequency treatment is what it is)
 #  EVERY key of createDicts.getPostDict() must appear here (test_stage2_registry pins it,
@@ -196,6 +201,18 @@ STAGE2_METRIC_SPEC = {
                              'fundamentals panel; w = 0.000'),
     'BoScore':              (WINDOW_NONE, FREQ_NOT_A_TIME_SERIES,
                              'a straight pass-through of the Stage-1 score; w = 0.000'),
+    #  THE TWO UNUSUAL-EARNINGS METRICS (2026-12-16; reports/unusual-earnings-2026-12-16).
+    #  Both are built from one-year SUMS (annual_blocks), never from a single quarter, so the
+    #  pre-2015 half-year rows that are an annual total split in two cannot fake a quarter-level
+    #  swing: the split halves sum back to the annual figure.  Both are scored on a FIXED,
+    #  ONE-SIDED ruler (postBoRank.FIXED_ONE_SIDED_RULER), not on the pool-centred z.
+    'earningsVsHistory':    (WINDOW_ANNUAL_BLOCKS, FREQ_ANNUAL_SUM,
+                             'trailing-year net income against the median of up to 10 prior '
+                             'one-year sums, over their mean absolute value -- flow/flow on '
+                             'calendar-year blocks, so the reporting frequency cancels'),
+    'nonOperatingShare':    (WINDOW_ANNUAL_BLOCKS, FREQ_ANNUAL_SUM,
+                             '(incomeBeforeTax - operatingIncome) / |incomeBeforeTax| over the '
+                             'trailing-year block -- flow/flow, the frequency cancels'),
 }
 
 
@@ -240,7 +257,9 @@ def window_quarters(key, scoring_nq):
         return CYCLEHEAT_BASE_NQ
     if window == WINDOW_EPS_MEAN_BASE:
         return EPS_MEAN_BASE_NQ
-    if window in (WINDOW_POINT_IN_TIME, WINDOW_NONE):
+    if window in (WINDOW_POINT_IN_TIME, WINDOW_NONE, WINDOW_ANNUAL_BLOCKS):
+        #  ANNUAL_BLOCKS is a CALENDAR window (span-based, see annual_blocks), not a row count,
+        #  so it has no quarter count for `rp.scale_window` to scale.
         return None
     raise ValueError('stage2_metrics: %r declares unknown window basis %r' % (key, window))
 
@@ -1655,6 +1674,23 @@ def cycleheat_zscore(eps_clean, eps_current):
     return np.nan
 
 
+def canonical_by_date(tempcdx, cols):
+    """`tempcdx[['date'] + cols]` as a DERIVED copy, date-ASCENDING, one row per date.
+
+    THE CANONICAL RESTATEMENT TIE-BREAK, in one place (2026-12-16; it was inline in
+    `prepare_eps_series` until `annual_blocks` needed the identical rule).  Unparseable dates are
+    dropped; the sort is STABLE, so same-date ties keep ingestion order, and keep-last selects
+    the most-recently-ingested (restated / current) record -- see `prepare_eps_series` for the
+    ILMN case that fixed the rule.  It sorts its OWN copy, never the caller's frame, which is why
+    it is the one named exemption from the "the Stage-2 boundary is the only sorter" guard.
+    """
+    f = tempcdx[["date"] + list(cols)].copy()
+    f["date"] = pd.to_datetime(f["date"], errors="coerce")
+    f = f.dropna(subset=["date"])
+    f = f.sort_values("date", kind="stable")            # ascending; ties keep ingestion order
+    return f.drop_duplicates(subset="date", keep="last")   # canonical = last-ingested per date
+
+
 def prepare_eps_series(tempcdx):
     """Canonical per-ticker EPS history for CycleHeat, shared by the live scorer
     (cycleheat) and the offline reproduction (stage2_pit) so they agree BY
@@ -1681,11 +1717,7 @@ def prepare_eps_series(tempcdx):
     Returns the cleaned EPS Series in DATE-ASCENDING order (most-recent quarter =
     .iloc[-1]); rows with an unparseable date and inf/NaN EPS are dropped.
     """
-    f = tempcdx[["date", "netIncome", "weightedAverageShsOut"]].copy()
-    f["date"] = pd.to_datetime(f["date"], errors="coerce")
-    f = f.dropna(subset=["date"])
-    f = f.sort_values("date", kind="stable")            # ascending; ties keep ingestion order
-    f = f.drop_duplicates(subset="date", keep="last")   # canonical = last-ingested per date
+    f = canonical_by_date(tempcdx, ["netIncome", "weightedAverageShsOut"])
     eps = f["netIncome"] / f["weightedAverageShsOut"]
     return eps.replace([np.inf, -np.inf], np.nan).dropna()
 
@@ -1812,3 +1844,276 @@ def dcf_to_price(dcf, nq):
             return temp / temp2
         return np.nan
     return np.nan
+
+
+# =========================================================================== #
+#  UNUSUAL EARNINGS -- `earningsVsHistory` (A) and `nonOperatingShare` (C)     #
+#  (2026-12-16; projects/investment-filter/reports/unusual-earnings-2026-12-16) #
+# =========================================================================== #
+#  WHAT THEY ARE FOR.  A value screen that ranks on earnings buys whatever earned the most this
+#  year, and a windfall year -- a peak-cycle shipper, a one-off gain -- looks exactly like a cheap
+#  quality business on every profit metric.  These two ask whether THIS year's earnings are
+#  unusual, so Stage 2 can weigh that against the cheapness the same earnings create.  They are
+#  WEIGHTED metrics, not vetoes: a name that trips them keeps competing on a lower score.
+#
+#  DEFINITIONS -- pre-declared in ud_definitions.txt before any return was joined, implemented
+#  here to match the reference implementation ud_det.py, with TWO deliberate departures made on
+#  2026-12-16 (later): prior years are every valid block on BOTH sides of a filing gap (the
+#  reference stopped at the first invalid one), and a missing value is FILLED (see below).
+#
+#    one-year block   the newest row and the rows before it whose covered spans total 365 +/- 45
+#                     days.  A row's span = its `date` minus the previous row's `date` (the first
+#                     row takes the filer's median spacing).  `date` is the period START, so the
+#                     span is the length of the period the row covers.  Flow fields are SUMMED;
+#                     a block with any NaN in a field has that field NaN.
+#    TTM block        block 0, ending at the newest row PASSED IN.  This function never filters
+#                     by date: the backtest hands it only the rows public at the anchor
+#                     (stage2_pit.slice_available), the live scorer hands it everything.
+#    prior years      the span-valid blocks among 1..10 walked back from the TTM block,
+#                     non-overlapping, on both sides of a filing gap.
+#
+#    A  earningsVsHistory = (NI_ttm - median(NI_prior)) / mean(|NI_prior|),  >= 3 prior years
+#    C  nonOperatingShare = (incomeBeforeTax_ttm - operatingIncome_ttm) / |incomeBeforeTax_ttm|
+#
+#  Higher = more windfall-like for both.  A is a deviation from the company's OWN median scaled
+#  by its own typical size, so it is dimensionless and currency-free; a loss year in the history
+#  is handled by the median (robust) and the mean ABSOLUTE value (never cancels to zero on a
+#  swinging series the way a signed mean would).  C > 0 means pre-tax income exceeds operating
+#  income: the profit came from below the operating line (gains, investment income, one-offs).
+#
+#  KNOWN LIMITATION, kept as validated.  `date - previous date` is the PREVIOUS row's period
+#  length (date is the period start), so at a half-year -> quarterly switch the first quarterly
+#  row is credited ~184 days and its block overshoots and is invalid, so that ONE year is lost
+#  (the years before it still count since the gap fix; pinned in test_unusual_earnings).  A forward span moves ~4% of pool rows
+#  in BOTH directions and `periodEndDate - date` reads ~90 days on semi-annual rows, so neither
+#  is a clean fix.
+#
+#  SHORT HISTORY COSTS (owner ruling, 2026-12-16).  Fewer than 3 prior years -> A is FILLED at the
+#  screened-universe 90th percentile (nan_policy.SHORT_HISTORY_FILL), inside this function so the
+#  backtest sees it.  See that table for why, and for why it is not charged twice.
+
+ANNUAL_BLOCK_DAYS_MIN = 320          # 365 - 45
+ANNUAL_BLOCK_DAYS_MAX = 410          # 365 + 45
+ANNUAL_BLOCKS_MAX_PRIOR = 10         # blocks j = 1..10 before the TTM block
+EARNINGS_VS_HISTORY_MIN_PRIOR = 3
+_ANNUAL_BLOCK_FIELDS = ('netIncome', 'operatingIncome', 'incomeBeforeTax')
+
+#  Per-name reasons, the same out-parameter idiom as EPS_MEAN_REASON_* (Q-97).
+EVH_REASON_COMPUTED = ''
+#  TWO FILLS (2026-12-16, later), and the split is the point:
+#    SHORT HISTORY -> nan_policy.SHORT_HISTORY_FILL (screened-universe p90, 2.341): the company
+#                     has fewer than 3 valid prior one-year blocks IN TOTAL -- adverse evidence.
+#    DATA GAP      -> nan_policy.MISSING_FILL (the typical charge, 1.1537): enough history, but the
+#                     value cannot be computed -- neither a bonus (0 is the best score on a one-sided
+#                     ruler) nor the short-history price.
+#  The metric is therefore never NaN when the name has any rows at all.
+EVH_REASON_SHORT_HISTORY = 'short-history'            # < 3 valid prior blocks in total -> p90 fill
+EVH_REASON_NO_TTM_BLOCK = 'no-ttm-block'              # newest year invalid, >= 3 prior -> typical fill
+EVH_REASON_VENDOR_GAP = 'vendor-gap'                  # TTM NI NaN, or < 3 prior years with NI -> typical fill
+EVH_REASON_FLOOR = 'floor'                            # mean |prior NI| == 0            -> typical fill
+EVH_REASON_NO_ROWS = 'no-rows'                        # nothing passed in               -> typical fill
+EVH_SHORT_FILL_REASONS = (EVH_REASON_SHORT_HISTORY,)
+EVH_TYPICAL_FILL_REASONS = (EVH_REASON_NO_TTM_BLOCK, EVH_REASON_VENDOR_GAP, EVH_REASON_FLOOR,
+                            EVH_REASON_NO_ROWS)
+EVH_FILLED_REASONS = EVH_SHORT_FILL_REASONS + EVH_TYPICAL_FILL_REASONS
+
+
+def annual_blocks(tempcdx):
+    """[block0, block1, ...] newest first; each {field: sum or NaN, 'ok': bool, 'n_rows': int}.
+
+    Rows are de-duplicated on `date` keeping the LAST-INGESTED record -- the same canonical rule
+    and the same stable-sort mechanics as `prepare_eps_series`, so a restated period is read the
+    same way by every earnings metric.  Walks back at most 1 + ANNUAL_BLOCKS_MAX_PRIOR blocks.
+    It does NOT stop at an invalid TTM block (the reference ud_blocks.py did): the history behind
+    it is what tells a data gap from a short history.  `non_operating_share` reads block 0 only.
+    """
+    if tempcdx is None or len(tempcdx) == 0:
+        return []
+    f = canonical_by_date(tempcdx, [k for k in _ANNUAL_BLOCK_FIELDS if k in tempcdx.columns])
+    if f.empty:
+        return []
+    d = f['date'].values
+    sp = np.diff(d).astype('timedelta64[D]').astype(float)
+    med = float(np.median(sp)) if len(sp) else 365.0
+    sp = np.concatenate([[med], sp])
+    vals = {k: (pd.to_numeric(f[k], errors='coerce').to_numpy(dtype='float64')
+                if k in f.columns else np.full(len(f), np.nan))
+            for k in _ANNUAL_BLOCK_FIELDS}
+    out = []
+    i = len(f) - 1
+    while i >= 0 and len(out) < 1 + ANNUAL_BLOCKS_MAX_PRIOR:
+        tot, j = 0.0, i
+        while j >= 0 and tot < ANNUAL_BLOCK_DAYS_MIN:
+            tot += sp[j]
+            j -= 1
+        rows = slice(j + 1, i + 1)
+        ok = ANNUAL_BLOCK_DAYS_MIN <= tot <= ANNUAL_BLOCK_DAYS_MAX
+        b = {'ok': ok, 'n_rows': i - j}
+        for k in _ANNUAL_BLOCK_FIELDS:
+            v = vals[k][rows]
+            b[k] = float(v.sum()) if ok and not np.isnan(v).any() else np.nan
+        out.append(b)
+        i = j
+    return out
+
+
+def _prior_blocks(blocks):
+    """The valid prior years: every span-valid block among blocks 1..10, ON BOTH SIDES OF A
+    FILING GAP (2026-12-16, later).  The reference ud_det.py stopped at the first invalid block,
+    which handed a long history broken by one gap the short-history price; the diagnostic found
+    that group neutral (median -0.21 / loss 0.36, the pool's own level), and the definitions
+    file's prose says "valid blocks j >= 1", not "contiguous"."""
+    return [b for b in blocks[1:] if b['ok']]
+
+
+def earnings_vs_history(tempcdx, reason=None):
+    """A: (NI_ttm - median(NI_prior)) / mean(|NI_prior|) -- see the section header.
+
+    THE MEASUREMENT ONLY.  When it cannot be computed it returns NaN and appends the reason:
+    short history (< 3 valid prior one-year blocks in total), a vendor gap, a zero denominator,
+    no valid trailing year despite enough history, no rows.  The PRICE of that absence --
+    `nan_policy.SHORT_HISTORY_FILL` or `nan_policy.MISSING_FILL` -- is applied at SCORING by
+    `scoring_fill`, which both Stage-2 loops call (delta review D-2, 2026-12-19): a published
+    cell must never show a fill as though it were measured.
+
+    `reason`: optional LIST; the reason (EVH_REASON_*) is appended when the value is NOT a plain
+    computation.  Default None collects nothing (same idiom as `eps_to_eps_mean`).
+    """
+    def _why(tag, value=np.nan):
+        if reason is not None:
+            reason.append(tag)
+        return value
+
+    def _short(tag):
+        return _why(tag)
+
+    def _gap(tag):
+        return _why(tag)
+
+    bl = annual_blocks(tempcdx)
+    if not bl:
+        return _gap(EVH_REASON_NO_ROWS)
+    prior = _prior_blocks(bl)
+    if len(prior) < EARNINGS_VS_HISTORY_MIN_PRIOR:
+        return _short(EVH_REASON_SHORT_HISTORY)
+    if not bl[0]['ok']:
+        return _gap(EVH_REASON_NO_TTM_BLOCK)
+    #  HISTORY LENGTH is counted on span-valid blocks (above); the VALUE uses those of them with a
+    #  finite net income.  A vendor gap in one year therefore costs that year, not the metric --
+    #  the typical-charge fill applies only when fewer than 3 usable prior years remain.
+    ni = np.array([b['netIncome'] for b in prior], dtype='float64')
+    ni = ni[np.isfinite(ni)]
+    ni_ttm = bl[0]['netIncome']
+    if len(ni) < EARNINGS_VS_HISTORY_MIN_PRIOR or not np.isfinite(ni_ttm):
+        return _gap(EVH_REASON_VENDOR_GAP)
+    den = float(np.mean(np.abs(ni)))
+    if not den > 0:
+        return _gap(EVH_REASON_FLOOR)
+    return (ni_ttm - float(np.median(ni))) / den
+
+
+#  Why `non_operating_share` could not be measured (delta review D-2).
+NONOP_REASON_NO_TTM_BLOCK = 'no-ttm-block'           # no rows, or the trailing year is not a valid block
+NONOP_REASON_MISSING_LEG = 'missing-leg'             # pre-tax or operating income missing in the TTM block
+NONOP_REASON_ZERO_PRETAX = 'zero-pretax'             # pre-tax income exactly 0 (undefined share)
+NONOP_FILLED_REASONS = (NONOP_REASON_NO_TTM_BLOCK, NONOP_REASON_MISSING_LEG,
+                        NONOP_REASON_ZERO_PRETAX)
+
+
+def non_operating_share(tempcdx, reason=None):
+    """C: (incomeBeforeTax_ttm - operatingIncome_ttm) / |incomeBeforeTax_ttm| on the TTM block.
+
+    THE MEASUREMENT ONLY: NaN, with the reason appended (NONOP_REASON_*), when the trailing-year
+    block is invalid, either leg is missing, or pre-tax income is exactly zero.  The price of
+    that absence -- the TYPICAL CHARGE, `nan_policy.MISSING_FILL` (review F4-1: NaN on the
+    one-sided ruler is 0, the BEST score) -- is applied at SCORING by `scoring_fill`, so the
+    published cell stays blank (delta review D-2).
+    """
+    def _gap(tag):
+        if reason is not None:
+            reason.append(tag)
+        return np.nan
+
+    bl = annual_blocks(tempcdx)
+    if not bl or not bl[0]['ok']:
+        return _gap(NONOP_REASON_NO_TTM_BLOCK)
+    ibt, oi = bl[0]['incomeBeforeTax'], bl[0]['operatingIncome']
+    if not (np.isfinite(ibt) and np.isfinite(oi)):
+        return _gap(NONOP_REASON_MISSING_LEG)
+    if ibt == 0:
+        return _gap(NONOP_REASON_ZERO_PRETAX)
+    return (ibt - oi) / abs(ibt)
+
+
+#  THE FIXED ONE-SIDED RULER CONSTANTS (x0, s) for the two metrics above.  READ BY
+#  postBoRank.FIXED_ONE_SIDED_RULER -- that table, not this one, is what the normaliser consults.
+#
+#  DERIVATION (2026-12-16).  Over every passed-veto pool name-anchor of the five 2018-2022
+#  backtest anchors (5,142 rows; ud_eval2.pkl from the unusual-earnings diagnostic, all rows,
+#  NOT conditioned on a 36-month outcome existing):
+#      x0 = the median of the metric's defined values
+#      s  = (q75 - q25) / 1.349, the normal-consistent robust sigma
+#    earningsVsHistory  n 3,666   median 0.4616   q25 -0.1777  q75 1.1533   s 0.9867
+#    nonOperatingShare  n 4,982   median -0.0925  q25 -0.3894  q75 0.0131   s 0.2984
+#  So a name is charged only for being HOTTER THAN THE TYPICAL SCREENED NAME, by how many robust
+#  sigmas -- never for being as hot as the typical PICK (the defect of the pool-centred z, whose
+#  centre is the median of a top-100 already selected for high earnings).
+#  IN-SAMPLE for those anchors.  Per-anchor medians move (A 0.14 .. 0.69), which is the reason a
+#  FIXED constant is used rather than re-estimating per anchor: the ruler must not drift with the
+#  cycle it is trying to detect.
+#  THE SCORING FILL for the two metrics above (delta review D-2, 2026-12-19).  The metrics
+#  return NaN + reason; BOTH Stage-2 loops write `scoring_fill(...)` into the SCORING frame,
+#  so every scorer (live, backtest, tuner) sees exactly the value it saw before the split,
+#  while the published raw cell (live `postScoreMetric_raw`, the deck, the CSV) stays BLANK
+#  with its reason beside it.  NOT for NaN of unknown cause (an exception): that stays NaN.
+UE_SCORING_FILL_COLUMNS = ('earningsVsHistory', 'nonOperatingShare')
+
+
+def fill_for_reason(col, why):
+    """(fill, nan_policy rule) the scorer charges for an unmeasurable `col` with reason `why`,
+    or (NaN, None) when the reason is not one the fill covers.  PURE -- no counting."""
+    if col == 'earningsVsHistory':
+        if why in EVH_SHORT_FILL_REASONS:
+            return npol.SHORT_HISTORY_FILL[col][0], npol.RULE_SHORT_HISTORY_FILL
+        if why in EVH_TYPICAL_FILL_REASONS:
+            return npol.MISSING_FILL[col][0], npol.RULE_MISSING_TYPICAL_FILL
+    if col == 'nonOperatingShare' and why in NONOP_FILLED_REASONS:
+        return npol.MISSING_FILL[col][0], npol.RULE_MISSING_TYPICAL_FILL
+    return np.nan, None
+
+
+def scoring_fill(col, value, why):
+    """The value to SCORE for `col`: `value` when finite, else the fill its reason prices.
+
+    earningsVsHistory: short history -> SHORT_HISTORY_FILL (p90); any other EVH reason ->
+    MISSING_FILL (typical charge).  nonOperatingShare: any NONOP reason -> MISSING_FILL.
+    A NaN with no recognised reason is returned as NaN (no silent fill).  Counted in
+    `nan_policy.POLICY_COUNTS` exactly as before the split.
+    """
+    if value is not None and np.isfinite(value):
+        return value
+    fill, rule = fill_for_reason(col, why)
+    if rule is not None:
+        npol._count(col, rule)
+    return fill
+
+
+def ue_metric_for_scoring(col, tempcdx):
+    """(score_value, raw_value, reason) for one of UE_SCORING_FILL_COLUMNS -- the ONE call both
+    Stage-2 loops make, so they cannot drift.  reason '' = computed."""
+    why = []
+    #  Explicit dispatch: a third column added to the tuple without its function here must
+    #  fail loudly, not silently compute nonOperatingShare under its name (round-2 check).
+    fn = {'earningsVsHistory': earnings_vs_history,
+          'nonOperatingShare': non_operating_share}.get(col)
+    if fn is None or col not in UE_SCORING_FILL_COLUMNS:
+        raise KeyError("ue_metric_for_scoring: no metric function for %r" % (col,))
+    raw = fn(tempcdx, reason=why)
+    r = why[0] if why else ''
+    return scoring_fill(col, raw, r), raw, r
+
+
+EVH_RULER_X0 = 0.4616
+EVH_RULER_S = 0.9867
+NONOP_RULER_X0 = -0.0925
+NONOP_RULER_S = 0.2984

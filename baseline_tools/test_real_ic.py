@@ -166,6 +166,10 @@ def _synthetic_panel_and_grid(n=200, seed=0):
             r['RoA'] = float(roa[i])
             rows.append(r)
     panel = pd.DataFrame(rows)
+    #  `mvm.build_panel` carries each row's PUBLICATION date (review F2-1, 2026-12-19) and the
+    #  as-of cut reads it.  This hand-built panel is public on its own row date, so the IC under
+    #  test is the same one it always measured.
+    panel['availableDate'] = panel['date']
     return panel, real
 
 

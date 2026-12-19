@@ -60,8 +60,13 @@ assert _ALL_LEGACY_WEIGHTS != dict(sw.DEPLOYED), (
 #  Excluded because the offline panel cannot supply them, NOT because they are unweighted:
 #  DcfToPrice (0.35 legacy, no PIT DCF -- BoDCF.py is broken), marketCapRevQuants (0.25,
 #  pool-relative), BoScore (0.1, a Stage-1 output).
+#  `earningsVsHistory` / `nonOperatingShare` (2026-12-16) are ONE-YEAR-BLOCK metrics with no
+#  per-quarter analogue on this panel, and both are 0.000 in LEGACY (the vector this arm runs
+#  on), so leaving them out is score-neutral here -- unlike `interestCoverage`, which got a
+#  panel column because consumers index by METRICS and it has a per-row form.
 _NOT_ON_PANEL = ("DcfToPrice", "marketCapRevQuants", "BoScore",
-                 "shareCountChange", "longTermDebtChange")
+                 "shareCountChange", "longTermDebtChange",
+                 "earningsVsHistory", "nonOperatingShare")
 WEIGHTS = {k: v for k, v in _ALL_LEGACY_WEIGHTS.items() if k not in _NOT_ON_PANEL}
 
 
@@ -76,6 +81,11 @@ def build_panel(cdx):
     fcfps = df["freeCashFlow"] / df["weightedAverageShsOut"]
     df["_eps"] = eps
     m = pd.DataFrame({"source": df["source"], "date": df["date"]})
+    #  WHEN EACH ROW WAS PUBLIC (stage2_pit.available_date).  `date` is the quarter START, so a
+    #  cross-section cut on `date <= D` scores quarters not yet filed -- the look-ahead the
+    #  2026-12-16 publication rule closed in the harness (review F2-1).  Every as-of cut of
+    #  this panel goes through `asof` below, which cuts on this column.
+    m[s2.AVAILABLE_DATE_COLUMN] = s2.available_date(df)
     m["RoA"] = df["returnOnAssets"]
     m["earnYield"] = df["earningsYield"]
     m["grahamNumberToPrice"] = df["grahamNumber"] / df["price"]
@@ -160,6 +170,18 @@ def build_panel(cdx):
 METRICS = list(WEIGHTS.keys())
 
 
+def asof(panel, D):
+    """The panel rows PUBLIC by D (see `build_panel`'s availability column), in panel order
+    (ascending date within name), so `.groupby("source").tail(1)` is the newest public row.
+    A panel without the column was not built by `build_panel` and cannot be cut honestly --
+    refused rather than cut on the quarter-start `date`."""
+    if s2.AVAILABLE_DATE_COLUMN not in panel.columns:
+        raise KeyError("model_vs_metric.asof: panel has no %r column (build it with "
+                       "build_panel, which carries each row's publication date)"
+                       % s2.AVAILABLE_DATE_COLUMN)
+    return panel[panel[s2.AVAILABLE_DATE_COLUMN] <= pd.Timestamp(D)]
+
+
 def persistence_and_variance(panel):
     rows = []
     grp = panel.groupby("source")
@@ -189,8 +211,8 @@ def persistence_and_variance(panel):
 
 def correlation_matrix(panel, sample_date="2021-12-31"):
     d = pd.Timestamp(sample_date)
-    # latest row per name on or before d
-    sub = panel[panel["date"] <= d].groupby("source").tail(1)
+    # latest row per name PUBLIC on or before d
+    sub = asof(panel, d).groupby("source").tail(1)
     X = sub[METRICS].apply(pd.to_numeric, errors="coerce")
     return X.corr(method="spearman")
 
@@ -202,7 +224,7 @@ def information_coefficient(panel, dates, horizon):
         ics = []
         for d in dates:
             d = pd.Timestamp(d)
-            sub = panel[panel["date"] <= d].groupby("source").tail(1)
+            sub = asof(panel, d).groupby("source").tail(1)
             fwd = sub[f"fwd{horizon}"]
             if metric == "COMPOSITE":
                 # cross-sectional z-sum with AggScore weights (mirrors the model)

@@ -102,7 +102,10 @@ def _build_diagnostic_rows(per_anchor, config):
 
 def run_configs(configs, workdir, args, log):
     os.makedirs(workdir, exist_ok=True)
-    price_source = rc.PriceSource(args.prices)
+    #  Takeover rule ON by default (`--takeover 0` opts out) -- round-2 R2-2.
+    import pipeline_analysis as pa
+    price_source = pa.real_price_source(args.prices, configdic={"takeover": args.takeover},
+                                        log=log)
     inputs = dhg.load_inputs(args.pickle, args.dead, args.registry, log)
     for config in configs:
         weights, carve = CONFIG_KNOBS[config]
@@ -354,6 +357,8 @@ def main():
     r.add_argument("--dead", default=dhg.DEFAULT_DEAD)
     r.add_argument("--registry", default=dhg.DEFAULT_REGISTRY)
     r.add_argument("--prices", default=dhg.DEFAULT_PRICES)
+    r.add_argument("--takeover", type=int, default=1, choices=(0, 1),
+                   help="takeover rule for stopped-trading picks (default 1 = on)")
 
     f = sub.add_parser("format", help="merge dumped cells into the side-by-side output")
     f.add_argument("--workdir", required=True)

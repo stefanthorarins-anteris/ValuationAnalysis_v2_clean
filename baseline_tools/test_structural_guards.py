@@ -449,12 +449,18 @@ def test_the_STAGE_2_BOUNDARY_sorts_ONCE_and_the_metrics_do_NOT_re_sort():
     import postBoRank as pbr
     src = inspect.getsource(pbr.postBoScoreRanking)
     assert src.count("_sort_cdx_newest_first(") == 1
-    exempt = inspect.getsource(sm.prepare_eps_series)
+    #  THE EXEMPTION MOVED WITH THE CODE (2026-12-16): the tie-break that lived inline in
+    #  `prepare_eps_series` is now `canonical_by_date`, shared with `annual_blocks` (the
+    #  unusual-earnings blocks) so the two cannot disagree on a restated period.  Still ONE
+    #  named function, still a derived copy -- and both users are pinned to call it below.
+    exempt = inspect.getsource(sm.canonical_by_date)
+    assert "canonical_by_date(" in inspect.getsource(sm.prepare_eps_series)
+    assert "canonical_by_date(" in inspect.getsource(sm.annual_blocks)
     for fn_name in dir(sm):
         fn = getattr(sm, fn_name)
         if not callable(fn) or getattr(fn, "__module__", None) != sm.__name__:
             continue
-        if fn_name == "prepare_eps_series":
+        if fn_name == "canonical_by_date":
             continue
         body = inspect.getsource(fn)
         for banned in ("sort_values", "to_newest_first(", "sort_index"):
@@ -462,7 +468,7 @@ def test_the_STAGE_2_BOUNDARY_sorts_ONCE_and_the_metrics_do_NOT_re_sort():
                 ("stage2_metrics.%s re-sorts rows (%r): the boundary must be the only sorter"
                  % (fn_name, banned))
     assert 'sort_values("date", kind="stable")' in exempt, \
-        "prepare_eps_series no longer uses the STABLE ascending sort the tie-break depends on"
+        "canonical_by_date no longer uses the STABLE ascending sort the tie-break depends on"
 
 
 def test_moatIdentifier_goes_through_the_SHARED_boundary_with_the_policy_STATED():
@@ -1128,11 +1134,17 @@ def test_EVERY_live_stage2_metric_HAS_an_offline_call_site():
     import stage2_pit as s2
     postBm, postNew = cdic.getPostDict()
     src = inspect.getsource(s2._stage2_metric_loop_offline)
+    #  The unusual-earnings pair is set in ONE loop over sm.UE_SCORING_FILL_COLUMNS (delta
+    #  review D-2: the same helper as the live loop, so the scoring fill and the reason are
+    #  shared) -- a call site for exactly the columns in that tuple.
+    ue_loop = ("for _ue_col in sm.UE_SCORING_FILL_COLUMNS" in src
+               and "setv(_ue_col, " in src)
     missing = [m for m in list(postBm) + list(postNew)
                if m not in s2.DROP_METRICS
                and ('setv("%s"' % m) not in src
                and ("setv('%s'" % m) not in src
-               and ("for key1 in postBm" not in src or m not in postBm)]
+               and ("for key1 in postBm" not in src or m not in postBm)
+               and not (ue_loop and m in s2.sm.UE_SCORING_FILL_COLUMNS)]
     assert not missing, (
         "Stage-2 metric(s) the live scorer fills have NO offline call site and are not in "
         "DROP_METRICS: %r" % (missing,))

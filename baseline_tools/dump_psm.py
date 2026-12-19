@@ -112,9 +112,10 @@ def main():
 
     # rows-per-source as of the anchor: the scorability floor the cell definition uses,
     # carried in the dump so downstream never has to re-open the panel
-    d = pd.to_datetime(dmdic["cdx_df"]["date"], errors="coerce")
-    rows_asof = (dmdic["cdx_df"].loc[d <= pd.Timestamp(args.buy)]
-                 .groupby("source").size().rename("cdx_rows_asof"))
+    #  rows PUBLIC by the anchor (stage2_pit.slice_available) -- the same count
+    #  decile_test.measurement_cell's floor uses (review F2-1).
+    _, _pub = s2.slice_available(None, dmdic["cdx_df"], args.buy)
+    rows_asof = _pub.groupby("source").size().rename("cdx_rows_asof")
 
     info = {"label": args.label, "panel": args.panel, "buy": args.buy,
             "nq_stage1": args.nq_stage1, "nq_stage2": args.nq_stage2,

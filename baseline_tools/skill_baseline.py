@@ -180,10 +180,10 @@ def _pit_bm(merged, universe, D):
     inside stage2_pit.reproduce_pit_top (universe_override path) so the Stage-1 BoScore
     we derive matches it bit-for-bit.  (The sort key is the same as s2._sort_newest_first;
     reproduced locally rather than importing a private symbol.)"""
-    bm = merged["BoMetric_df"].copy()
-    bm["date"] = pd.to_datetime(bm["date"], errors="coerce")
+    bm = merged["BoMetric_df"]
     bm = bm[bm["source"].isin(universe)]
-    bm = bm[bm["date"] <= pd.Timestamp(D)]
+    #  Public by D, the same rule reproduce_pit_top applies (stage2_pit.slice_available).
+    bm, _ = s2.slice_available(bm, merged["cdx_df"], D)
     return bm.sort_values(["source", "date"], ascending=[True, False])
 
 
@@ -240,7 +240,7 @@ def window_sets(dmdic, merged, registry, buy, nq_stage1=8, exchange_filter=None,
     # LOCKSTEP with live postBo (review S3): cdx is the only frame that carries `period`.
     _cdx_pit = merged['cdx_df']
     _cdx_pit = _cdx_pit[_cdx_pit['source'].isin(set(universe))]
-    _cdx_pit = _cdx_pit[pd.to_datetime(_cdx_pit['date'], errors='coerce') <= D]
+    _, _cdx_pit = s2.slice_available(None, _cdx_pit, D)
     bo = s2.stage1_boscore(bm_pit, nq_stage1=nq_stage1,
                            cdx_pit=_cdx_pit)   # full ranked BoScore (public)
     if apply_stage1_veto:
@@ -353,8 +353,14 @@ def _filter_metrics(per_window_ctx, ps, threshold, missing, contam_cap, winsor):
         if r == r and n:
             num += r * n
             den += n
+        _tk = rc.takeover_counts(rdf)
+        if _tk["n_uncached"]:
+            print("!!! [takeover] skill_baseline %s: %d filter pick(s) FELL THROUGH the takeover "
+                  "rule (not in the daily cache)" % (buy, _tk["n_uncached"]), flush=True)
         per_window[buy] = {"beat_rate": r, "n": int(n), "n_picked": len(top20),
-                           "bench_return": bench}
+                           "bench_return": bench,
+                           "n_takeover_valued": _tk["n_valued"],
+                           "n_takeover_uncached": _tk["n_uncached"]}
     mean_dropped, mean_winsor, n_contam, _ = _clean_and_winsor(all_rets, contam_cap, winsor)
     return {
         "beat_rate": {"pooled": (num / den if den else float("nan")), "n": int(den),
@@ -591,7 +597,9 @@ def run_skill_baseline(dmdic, merged, registry, price_source, *,
     #  keyed by buy anchor so `basis_stamp.of` can collapse it to a header and report the
     #  per-anchor ejection counts.  An unstamped report is what let 25.9% sit beside 25.0%
     #  for four days; this is the half of that fix the stamping batch never reached.
-    per_anchor_basis = {str(buy): {"basis": res.get("basis")}
+    #  The takeover state is part of the basis (review F3-2): same stamp as the grid.
+    _tk_state = rc.takeover_state(price_source)
+    per_anchor_basis = {str(buy): {"basis": bstamp.with_takeover(res.get("basis"), _tk_state)}
                         for buy, _ev, res, _sets in per_window_ctx}
 
     return {
@@ -652,12 +660,13 @@ def run_skill_baseline(dmdic, merged, registry, price_source, *,
 #  Convenience loader (for __main__ / tests -- keeps run_skill_baseline pure) #
 # --------------------------------------------------------------------------- #
 def load_inputs(pickle_path, dead_path, registry_path, prices_csv, prices_2025_csv=None,
-                merge_as_of="2018-12-31", log=None):
+                merge_as_of="2018-12-31", log=None, configdic=None):
     """Load the objects run_skill_baseline needs, from disk (read-only).
 
     Returns (dmdic, merged, registry, price_source).  Prices are read only through
     PriceSource (contents never dumped); no api_key is ever printed.
     """
+    loud = log or print                      # the takeover state is never silent
     log = log or (lambda *a: None)
     log("loading base scoring pickle (offline) ...")
     dmdic = pd.read_pickle(pickle_path)
@@ -666,7 +675,10 @@ def load_inputs(pickle_path, dead_path, registry_path, prices_csv, prices_2025_c
     registry = dm.load_registry(registry_path)
     log(f"dead-merge as-of {merge_as_of} (once; slow) ...")
     merged, _stats = dm.merge_dead_into_dmdic(dmdic, dead, registry, as_of=merge_as_of)
-    ps = rc.PriceSource(prices_csv, supp_csv=prices_2025_csv)
+    #  Takeover rule ON by default (configdic {'takeover': 0} opts out) -- round-2 R2-2.
+    import pipeline_analysis as pa
+    ps = pa.real_price_source(prices_csv, supp_csv=prices_2025_csv, configdic=configdic,
+                              log=loud)
     return dmdic, merged, registry, ps
 
 

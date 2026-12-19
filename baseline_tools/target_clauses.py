@@ -162,7 +162,9 @@ def buy_only_mask(inc):
 def measured(returns_df):
     """Picks whose return is an OBSERVATION.  The denominator for every figure here.
 
-    EXACTLY the `status == 'ok'` rows: both legs priced at the two chartered anchors.  The
+    EXACTLY the `returns_core.PRICED_STATUSES` rows: `ok` (both legs priced at the two
+    chartered anchors) and `last_day` (takeover rule: valued at the last trading day + URTH
+    carry; it carries total_return == total_return_floor like `ok`).  The
     exclusions are `no_buy` (never opened), `terminal` (opened, but nothing priced the eval
     leg) and `indeterminate` (opened, the LISTING LINE ended for an identified reason, and no
     successor return is measurable).  All three are UNKNOWN, and an unknown is coverage, not
@@ -238,7 +240,7 @@ def _returns(returns_df, floor):
     """Per-pick MEASURED returns under one policy.
 
     `floor` is now INERT and that is a property, not an oversight: `measured` keeps only
-    `status == 'ok'` rows, and `returns_core.compute_returns` writes the same number into
+    priced rows (`ok` / `last_day`), and `returns_core.compute_returns` writes the same number into
     `total_return` and `total_return_floor` for those rows.  The parameter is kept on the
     public surface so callers and tests do not have to change, and `test_target_clauses`
     pins the equality -- so if anyone ever lets a substituted price back into `measured`,
@@ -264,7 +266,7 @@ def diagnostics(returns_df, bar, floor=False):
     statement as out of 20, and the run has been thin enough that the difference decides the
     reading.
 
-    COMPUTED OVER MEASURED PICKS ONLY, and that now means over `status == 'ok'` picks.  Any
+    COMPUTED OVER MEASURED PICKS ONLY, and that now means over priced (`ok` / `last_day`) picks.  Any
     substituted price pollutes all three diagnostics at once with a number nobody observed: a
     buy-only pick contributes a fabricated 0.0 that sits above the worst pick, below the
     median and counts as "not below zero", and a stale terminal contributes a 12- or 24-month

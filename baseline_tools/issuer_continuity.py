@@ -138,9 +138,303 @@ CONTINUITY_TABLE = [
         "source": "design/vanished-picks-settled-2026-08-27.md, Deliverable 5 (fmp-specialist)",
         "currency": "",
     },
+    #  ---- 2026-12-16 renames (senior-dev; verified from price continuity, see each row) ----
+    {
+        "line": "RDS-A",
+        "successor": "SHEL",
+        "event": "share unification + ticker change (Royal Dutch Shell A ADR -> Shell plc ADR, Jan 2022)",
+        "reason": (
+            "One ADR line renamed: Shell collapsed its A/B structure and the A ADR continued "
+            "as SHEL. FMP keys the whole pre-2022 A-ADR history under SHEL and has nothing "
+            "under RDS-A, so SHEL's own two legs ARE the holder's return."),
+        "evidence": (
+            "real_prices.csv: RDS-A absent at every anchor; SHEL priced at every anchor "
+            "2018-12-31..2025-12-31. FMP daily SHEL (price_data/daily_history) is one unbroken "
+            "tape across the 2022-01-28 unification (50.91, 51.11, 51.04 | 51.40, 52.68 on "
+            "2022-01-26..02-01) and closes 58.27 on 2018-12-31, which is the A-ADR level as "
+            "recalled (RDS-B, the other line, reads 59.94 on the grid) -- the RDS-A close itself "
+            "is NOT on disk. FMP daily RDS-A: no history (empty, 2026-12-16)."),
+        "source": "senior-dev 2026-12-16, takeover/eligibility follow-up",
+        "currency": "",
+    },
+    {
+        "line": "ATD-B.TO",
+        "successor": "ATD.TO",
+        "event": "share-class collapse + ticker change (Couche-Tard class B -> single class ATD)",
+        "reason": (
+            "The class-B line became the single common line ATD.TO; FMP keys the full history "
+            "under ATD.TO. Successor's own two legs."),
+        "evidence": (
+            "real_prices.csv: ATD-B.TO absent at every anchor; ATD.TO priced at every anchor "
+            "2018-12-31..2025-12-31 (31.87 @2018). FMP daily ATD-B.TO holds only seven "
+            "placeholder rows (2022-02-01..09). NOT verified by an overlapping tape: no "
+            "ATD-B.TO prices exist on disk to compare."),
+        "source": "senior-dev 2026-12-16, takeover/eligibility follow-up",
+        "currency": "",
+    },
+    {
+        "line": "PTSI",
+        "successor": "PAMT",
+        "event": "ticker change (P.A.M. Transport, PTSI -> PAMT, Nov 2024)",
+        "reason": (
+            "Same security renamed. PAMT has no history before the switch, so the successor "
+            "cannot price the buy anchor: the old line's buy leg is SPLICED to PAMT's eval leg "
+            "at ratio 1.0 (same currency, verified share-for-share by an identical tape)."),
+        "evidence": (
+            "FMP daily: PTSI and PAMT print IDENTICAL closes and ~identical volume on all 14 "
+            "overlapping sessions 2024-10-21..2024-11-07 (15.81 .. 18.39). Grid: PTSI to "
+            "2023-12-29, PAMT from 2024-12-31."),
+        "source": "senior-dev 2026-12-16, takeover/eligibility follow-up",
+        "currency": "",
+        "ratio": 1.0,
+        "splice": True,
+    },
+    {
+        "line": "ISV.TO",
+        "successor": "ISC.TO",
+        "event": "ticker change (Information Services Corp, ISV -> ISC)",
+        "reason": "Same security; FMP keys the back history under ISC.TO. Successor's own legs.",
+        "evidence": (
+            "real_prices.csv: ISV.TO/ISC.TO ratio 1.047, 1.048, 1.048, 1.048, 1.048, 1.047 at "
+            "the six anchors both price (2018..2023) -- a constant ratio is one tape on two "
+            "adjustment bases; ISV.TO absent from 2024-12-31, ISC.TO continues."),
+        "source": "senior-dev 2026-12-16, takeover/eligibility follow-up",
+        "currency": "",
+    },
+    {
+        "line": "CAJ",
+        "successor": "CAJPY",
+        "event": "ADR moved NYSE -> OTC (Canon voluntary NYSE delisting, Mar 2023)",
+        "reason": (
+            "The same 1:1 ADR continued over the counter. CAJPY is dividend-adjusted where the "
+            "frozen CAJ line is not, so its own two legs are the holder's TOTAL return."),
+        "evidence": (
+            "FMP daily: CAJ and CAJPY closes IDENTICAL on every overlapping session through "
+            "CAJ's last day 2023-03-06 (21.63). Grid CAJ/CAJPY ratio drifts 1.30 -> 1.15 "
+            "2018..2022 = CAJPY's dividend adjustment, not a different security."),
+        "source": "senior-dev 2026-12-16, takeover/eligibility follow-up",
+        "currency": "",
+    },
+    {
+        "line": "PCYG",
+        "successor": "TRAK",
+        "event": "rename + ticker change (Park City Group -> ReposiTrak)",
+        "reason": "Same security; FMP keys the back history under TRAK. Successor's own legs.",
+        "evidence": (
+            "real_prices.csv: PCYG/TRAK ratio 1.028, 1.026, 1.027, 1.027, 1.024 at the five "
+            "anchors both price (2018..2022); PCYG absent from 2023-12-29, TRAK continues."),
+        "source": "senior-dev 2026-12-16, takeover/eligibility follow-up",
+        "currency": "",
+    },
 ]
 
+
+#  ---- 2026-12-16 SCAN ROWS (senior-dev) -------------------------------------------------
+#  Generated from `rename_scan_takeover.py` (reports/bad-data-fix-2026-12-16) and pasted here
+#  as code, so the table still cannot grow silently: each row is a reviewed code change.
+#  Test applied: the line and the successor print the SAME TAPE on the grid -- the price ratio
+#  holds within 0.5% (log range <= 0.005) on every one of >= 4 shared year-end anchors, the line
+#  moves (log range >= 0.15), the ratio level sits in 0.8..1.25, the successor keeps pricing
+#  after the line stops, and the match is UNIQUE (ELY matched two lines and is NOT here).
+#  A ratio != 1.000 is one tape on two adjustment bases (as ISV.TO/ISC.TO).  Includes OTC
+#  continuations of failing names (BIOC -> BIOCQ, ALNA -> ALNAQ, MMV -> MMVVF, RTC -> RTCJF):
+#  the successor's window-end price is the holder's real outcome, so failures are booked there.
+#  NOT VERIFIED: the corporate action behind each row.  Same tape on four to seven year-end
+#  points is strong evidence of one security, not proof.
+_SCAN_2026_12_16 = [
+    {"line": 'AFI', "successor": 'AFIIQ', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: AFI/AFIIQ ratio 1.000 .. 1.000 on 4 shared anchors (log range 0.0000); AFI last priced 2021-12-31, AFIIQ continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'AGFY', "successor": 'RYM', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: AGFY/RYM ratio 1.000 .. 1.000 on 4 shared anchors (log range 0.0000); AGFY last priced 2024-12-31, RYM continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'ALNA', "successor": 'ALNAQ', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: ALNA/ALNAQ ratio 1.000 .. 1.000 on 4 shared anchors (log range 0.0000); ALNA last priced 2021-12-31, ALNAQ continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'AMEH', "successor": 'ASTH', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: AMEH/ASTH ratio 1.000 .. 1.000 on 6 shared anchors (log range 0.0000); AMEH last priced 2023-12-29, ASTH continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'ASAI', "successor": 'ASAIY', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: ASAI/ASAIY ratio 1.000 .. 1.000 on 4 shared anchors (log range 0.0000); ASAI last priced 2024-12-31, ASAIY continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'ATTO', "successor": 'ATTOF', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: ATTO/ATTOF ratio 1.005 .. 1.000 on 5 shared anchors (log range 0.0050); ATTO last priced 2022-12-30, ATTOF continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'AZRE', "successor": 'AZREF', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: AZRE/AZREF ratio 1.000 .. 1.000 on 5 shared anchors (log range 0.0000); AZRE last priced 2022-12-30, AZREF continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'BIGC', "successor": 'CMRC', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: BIGC/CMRC ratio 1.000 .. 1.000 on 5 shared anchors (log range 0.0000); BIGC last priced 2024-12-31, CMRC continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'BIOC', "successor": 'BIOCQ', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: BIOC/BIOCQ ratio 1.000 .. 1.000 on 5 shared anchors (log range 0.0000); BIOC last priced 2022-12-30, BIOCQ continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'BLDE', "successor": 'SRTA', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: BLDE/SRTA ratio 1.000 .. 1.000 on 6 shared anchors (log range 0.0000); BLDE last priced 2024-12-31, SRTA continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'BOMN', "successor": 'BOC', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: BOMN/BOC ratio 1.000 .. 1.000 on 4 shared anchors (log range 0.0000); BOMN last priced 2021-12-31, BOC continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'CCCS', "successor": 'CCC', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: CCCS/CCC ratio 1.000 .. 1.000 on 5 shared anchors (log range 0.0000); CCCS last priced 2024-12-31, CCC continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'CEIX', "successor": 'CNR', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: CEIX/CNR ratio 1.008 .. 1.008 on 7 shared anchors (log range 0.0000); CEIX last priced 2024-12-31, CNR continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'CSWI', "successor": 'CSW', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: CSWI/CSW ratio 1.004 .. 1.004 on 7 shared anchors (log range 0.0000); CSWI last priced 2024-12-31, CSW continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'DATS', "successor": 'MYSE', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: DATS/MYSE ratio 1.000 .. 1.000 on 4 shared anchors (log range 0.0000); DATS last priced 2024-12-31, MYSE continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'DISCA', "successor": 'WBD', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: DISCA/WBD ratio 1.000 .. 1.000 on 4 shared anchors (log range 0.0000); DISCA last priced 2021-12-31, WBD continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'EBR', "successor": 'AXIA', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: EBR/AXIA ratio 1.000 .. 1.000 on 7 shared anchors (log range 0.0000); EBR last priced 2024-12-31, AXIA continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'EZFL', "successor": 'NXXT', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: EZFL/NXXT ratio 1.000 .. 1.000 on 4 shared anchors (log range 0.0000); EZFL last priced 2024-12-31, NXXT continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'FFIE', "successor": 'FFAI', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: FFIE/FFAI ratio 1.000 .. 1.000 on 5 shared anchors (log range 0.0000); FFIE last priced 2024-12-31, FFAI continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'FORD', "successor": 'FWDI', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: FORD/FWDI ratio 1.000 .. 1.000 on 7 shared anchors (log range 0.0000); FORD last priced 2024-12-31, FWDI continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'HEAR', "successor": 'TBCH', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: HEAR/TBCH ratio 1.000 .. 1.000 on 7 shared anchors (log range 0.0000); HEAR last priced 2024-12-31, TBCH continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'HFC', "successor": 'DINO', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: HFC/DINO ratio 1.179 .. 1.180 on 4 shared anchors (log range 0.0008); HFC last priced 2021-12-31, DINO continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'HPH', "successor": 'MAAS', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: HPH/MAAS ratio 1.000 .. 1.000 on 6 shared anchors (log range 0.0000); HPH last priced 2024-12-31, MAAS continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'HSON', "successor": 'STRR', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: HSON/STRR ratio 1.000 .. 1.000 on 7 shared anchors (log range 0.0000); HSON last priced 2024-12-31, STRR continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'IKNA', "successor": 'IMA', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: IKNA/IMA ratio 1.000 .. 1.000 on 4 shared anchors (log range 0.0000); IKNA last priced 2024-12-31, IMA continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'INT', "successor": 'WKC', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: INT/WKC ratio 1.093 .. 1.093 on 5 shared anchors (log range 0.0000); INT last priced 2022-12-30, WKC continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'JBT', "successor": 'JBTM', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: JBT/JBTM ratio 1.004 .. 1.004 on 7 shared anchors (log range 0.0000); JBT last priced 2024-12-31, JBTM continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'JP', "successor": 'JPPYY', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: JP/JPPYY ratio 1.000 .. 1.000 on 4 shared anchors (log range 0.0000); JP last priced 2021-12-31, JPPYY continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'KUKE', "successor": 'KUKEY', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: KUKE/KUKEY ratio 1.000 .. 1.000 on 4 shared anchors (log range 0.0000); KUKE last priced 2024-12-31, KUKEY continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'KWE', "successor": 'DFSC', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: KWE/DFSC ratio 1.000 .. 1.000 on 5 shared anchors (log range 0.0000); KWE last priced 2024-12-31, DFSC continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'LPI', "successor": 'VTLE', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: LPI/VTLE ratio 1.000 .. 1.000 on 5 shared anchors (log range 0.0000); LPI last priced 2022-12-30, VTLE continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'MMV', "successor": 'MMVVF', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: MMV/MMVVF ratio 1.000 .. 1.000 on 4 shared anchors (log range 0.0000); MMV last priced 2024-12-31, MMVVF continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'NLSP', "successor": 'NCEL', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: NLSP/NCEL ratio 1.000 .. 1.000 on 4 shared anchors (log range 0.0000); NLSP last priced 2024-12-31, NCEL continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'RADA', "successor": 'DRS', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: RADA/DRS ratio 1.016 .. 1.014 on 4 shared anchors (log range 0.0020); RADA last priced 2021-12-31, DRS continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'RTC', "successor": 'RTCJF', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: RTC/RTCJF ratio 1.000 .. 1.000 on 7 shared anchors (log range 0.0000); RTC last priced 2024-12-31, RTCJF continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'SCL.TO', "successor": 'MATR.TO', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: SCL.TO/MATR.TO ratio 1.000 .. 1.000 on 5 shared anchors (log range 0.0000); SCL.TO last priced 2022-12-30, MATR.TO continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'SEAS', "successor": 'PRKS', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: SEAS/PRKS ratio 1.000 .. 1.000 on 6 shared anchors (log range 0.0000); SEAS last priced 2023-12-29, PRKS continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'SNC.TO', "successor": 'ATRL.TO', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: SNC.TO/ATRL.TO ratio 1.003 .. 1.003 on 5 shared anchors (log range 0.0000); SNC.TO last priced 2022-12-30, ATRL.TO continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'SQ', "successor": 'XYZ', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: SQ/XYZ ratio 1.000 .. 1.000 on 7 shared anchors (log range 0.0000); SQ last priced 2024-12-31, XYZ continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'SSNT', "successor": 'QXO', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: SSNT/QXO ratio 1.001 .. 1.000 on 6 shared anchors (log range 0.0010); SSNT last priced 2023-12-29, QXO continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'SWM', "successor": 'MATV', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: SWM/MATV ratio 1.206 .. 1.207 on 4 shared anchors (log range 0.0008); SWM last priced 2021-12-31, MATV continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'UPH', "successor": 'UPHL', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: UPH/UPHL ratio 1.000 .. 1.002 on 5 shared anchors (log range 0.0020); UPH last priced 2023-12-29, UPHL continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'VEC', "successor": 'VVX', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: VEC/VVX ratio 1.000 .. 1.000 on 4 shared anchors (log range 0.0000); VEC last priced 2021-12-31, VVX continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'VIRI', "successor": 'DWTX', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: VIRI/DWTX ratio 1.000 .. 1.000 on 4 shared anchors (log range 0.0000); VIRI last priced 2023-12-29, DWTX continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'WWE', "successor": 'TKO', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: WWE/TKO ratio 1.059 .. 1.060 on 5 shared anchors (log range 0.0009); WWE last priced 2022-12-30, TKO continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+    {"line": 'ZI', "successor": 'GTM', "event": "ticker change / line continuation (same-tape scan)",
+     "reason": "Same security on a new symbol; the successor's own two legs are the holder's return.",
+     "evidence": 'real_prices.csv: ZI/GTM ratio 1.000 .. 1.000 on 5 shared anchors (log range 0.0000); ZI last priced 2024-12-31, GTM continues.',
+     "source": "rename_scan_takeover.py 2026-12-16", "currency": ""},
+]
+CONTINUITY_TABLE = CONTINUITY_TABLE + _SCAN_2026_12_16
+
 REQUIRED_FIELDS = ("line", "successor", "event", "reason", "evidence", "source", "currency")
+#  OPTIONAL (2026-12-16): `splice` True + `ratio` (successor shares per old share).  For a
+#  ticker change whose successor has NO history before the switch, so it cannot price the buy
+#  anchor: return = ratio * succ(eval) / line(buy) - 1.  Allowed ONLY in one currency (the
+#  VMD.TO FX splice above is exactly what this must not become) and only with a verified
+#  ratio in the evidence.  The successor's own two legs still win whenever both exist.
 
 #  Status written into the returns table for an identified discontinuity whose exit value
 #  cannot be measured.  Distinct from 'terminal' ON PURPOSE: 'terminal' means "the eval leg
@@ -182,6 +476,13 @@ def validate(table=None):
             if not str(row.get(field) or "").strip():
                 raise ValueError("continuity row %r has an empty %s; every row must carry "
                                  "its own justification" % (line, field))
+        if row.get("splice"):
+            if row["successor"] is None or row.get("currency"):
+                raise ValueError("continuity row %r: a splice needs a successor and ONE "
+                                 "currency" % line)
+            r = row.get("ratio")
+            if not isinstance(r, (int, float)) or not r > 0:
+                raise ValueError("continuity row %r: a splice needs a positive ratio" % line)
     for row in table:
         if row["successor"] in lines:
             raise ValueError(
@@ -246,6 +547,18 @@ def resolve(line, buy_date, eval_date, price_source, cmap):
                 "total_return": float(p_eval) / float(p_buy) - 1.0,
                 "note": "%s->%s %s%s" % (line, succ, row["event"], cur),
             }
+        if row.get("splice") and not _is_price(p_buy) and _is_price(p_eval):
+            p_line = price_source.price(line, buy_date)
+            if _is_price(p_line):
+                k = float(row["ratio"])
+                return {
+                    "kind": "continued",
+                    "successor": succ,
+                    "buy_px": float(p_line),
+                    "eval_px": k * float(p_eval),
+                    "total_return": k * float(p_eval) / float(p_line) - 1.0,
+                    "note": "%s->%s %s [splice x%g]" % (line, succ, row["event"], k),
+                }
         unpriced = [d for d, p in ((buy_date, p_buy), (eval_date, p_eval))
                     if not _is_price(p)]
         why = "successor %s unpriced at %s" % (succ, " and ".join(unpriced))
@@ -284,7 +597,9 @@ def verify_against_grid(price_source, anchors=None, table=None):
             "line_last_priced": line_anchors[-1] if line_anchors else "",
             "successor_priced_anchors": len(succ_anchors),
             "successor_last_priced": succ_anchors[-1] if succ_anchors else "",
-            "covers_the_gap": bool(succ_anchors) and bool(line_anchors)
-                              and succ_anchors[-1] > line_anchors[-1],
+            #  A line the grid NEVER priced (the vendor keys its whole history under the
+            #  successor: RDS-A, ATD-B.TO) is covered when the successor prices at all.
+            "covers_the_gap": bool(succ_anchors) and (not line_anchors
+                                                      or succ_anchors[-1] > line_anchors[-1]),
         })
     return out

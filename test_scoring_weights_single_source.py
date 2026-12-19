@@ -46,7 +46,9 @@ POSTNEW_ORDER = ('freeCashFlowYield', 'freeCashFlowPerShareGrowth', 'DcfToPrice'
                  #  APPENDED 2026-08-06 (S-block Tier 1, and FIN-1's R-block Tier 1).  The
                  #  ORDER is the frozen part: appending leaves every existing
                  #  `postScoreMetric_df` column exactly where it was.
-                 'interestCoverage', 'navPerShareGrowth')
+                 'interestCoverage', 'navPerShareGrowth',
+                 #  APPENDED 2026-12-16: the unusual-earnings pair (scoringWeights B.5c).
+                 'earningsVsHistory', 'nonOperatingShare')
 EQMET = {'RoA': 'returnOnAssets', 'earnYield': 'earningsYield',
          'grahamNumberToPrice': 'grahamNumberToPrice', 'bVpRatio': 'pbRatio',
          'revenueGrowth': 'revenue', 'incomeQuality': 'incomeQuality',
@@ -107,12 +109,22 @@ def test_the_deployed_vector_normalises_to_EXACTLY_one():
     postBm, postNew = cdic.getPostDict()
     W = {**{k: v['w'] for k, v in postBm.items()},
          **{k: v['w'] for k, v in postNew.items()}}
-    assert len(W) == 25
+    assert len(W) == 27
     #  EXACT float equality, not a tolerance, and it survived E-2's move to a DERIVED vector:
     #  `_block_vector` computes each weight as W_B * sigma * tau / n and the 18 results still
     #  sum to exactly 1.0 in binary floating point.  Keeping the assertion exact is what makes
     #  it a real guard -- `_validate()` already covers the 1e-12 case at import.
-    assert sw.sum_abs(W) == 1.0, sw.sum_abs(W)
+    #  SINCE 2026-12-16 the exact 1.0 is asserted on the BLOCK-MODEL set (deployed), and the
+    #  CANDIDATE unusual-earnings set sums to 1 - UE_HELD_UNSPENT = 0.99333..., DELIBERATELY: A + C take
+    #  0.135 of N's 0.141667 and the rest is held unspent rather than renormalised onto the
+    #  other weights (scoringWeights B.5c).  Pinned exactly so a stray edit still fails here.
+    assert sw.sum_abs(sw.WEIGHT_SETS[sw.WEIGHT_SET_PRE_UE]) == 1.0
+    assert sw.sum_abs(W) == pytest.approx(sw.WEIGHT_SET_SUM_ABS[sw.ACTIVE_WEIGHT_SET],
+                                          abs=1e-15), sw.sum_abs(W)
+    assert sw.ACTIVE_WEIGHT_SET == sw.WEIGHT_SET_PRE_UE    # the UE set is a candidate
+    assert sw.UE_HELD_UNSPENT == pytest.approx(0.085 * 5 / 3 - 0.135, abs=1e-15)
+    assert sw.sum_abs(sw.WEIGHT_SETS[sw.WEIGHT_SET_UE]) == pytest.approx(
+        1.0 - sw.UE_HELD_UNSPENT, abs=1e-15)
 
 
 # --------------------------------------------------------------------------- #
@@ -125,8 +137,10 @@ def test_every_named_vector_covers_EXACTLY_the_canonical_key_set():
     vector whose other weights are ~0.05.  scoringWeights._validate() refuses at import;
     this asserts the refusal covers every vector."""
     canon = set(sw.METRIC_KEYS)
-    assert len(sw.METRIC_KEYS) == 25
+    assert len(sw.METRIC_KEYS) == 27
     assert set(sw.DEPLOYED) == canon
+    for name, vec in sw.WEIGHT_SETS.items():
+        assert set(vec) == canon, (name, sorted(canon ^ set(vec)))
     assert set(sw.LEGACY) == canon
     for label, vec in sw.COHORT_WEIGHTS_RAW.items():
         assert set(vec) == canon, (label, sorted(canon ^ set(vec)))
@@ -171,7 +185,9 @@ def test_new_scorer_bench_W_THEORY_IS_derived_from_the_deployed_vector():
     """W_THEORY is |deployed| over 18 of the 21 keys with marketCapRevQuants renamed to
     the continuous _logmcap channel.  Assert the derivation, not the numbers."""
     nsb = _import_baseline_tool('new_scorer_bench')
-    dep = sw.deployed_weights()
+    #  The BLOCK-MODEL set since 2026-12-16 -- the bench has no channel for the two
+    #  unusual-earnings metrics and says so (new_scorer_bench `_deployed`).
+    dep = sw.weight_set(sw.WEIGHT_SET_PRE_UE)
     expected = {nsb._BENCH_RENAME.get(k, k): abs(float(w))
                 for k, w in dep.items() if k not in nsb._BENCH_EXCLUDED}
     assert nsb.W_THEORY == expected
@@ -223,9 +239,12 @@ def test_the_legacy_vector_is_NOT_the_deployed_one():
     #  22 of 25 now: `interestCoverage` joined the differing set on 2026-08-06 (0 in LEGACY,
     #  0.060 deployed).  `navPerShareGrowth` did NOT -- it is 0 in BOTH, because it is a
     #  FIN-1-only instrument and the general vector never carried it.
-    assert len(differ) == 22, '22 of 25 differ; got %d' % len(differ)
+    #  22 of 27 since 2026-12-16: the two unusual-earnings keys are 0 in BOTH (0 in LEGACY,
+    #  and 0 in the deployed block-model set -- they are weighted only in the candidate set).
+    assert len(differ) == 22, '22 of 27 differ; got %d' % len(differ)
     assert set(sw.METRIC_KEYS) - set(differ) == {'shareCountChange', 'longTermDebtChange',
-                                                 'navPerShareGrowth'}
+                                                 'navPerShareGrowth', 'earningsVsHistory',
+                                                 'nonOperatingShare'}
 
 
 def test_cohort_BoScore_is_now_ZERO_in_all_five_vectors():

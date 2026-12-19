@@ -1281,6 +1281,7 @@ def writeResWrapper(resdic):
                                   raw_df=resdic.get('postScoreMetric_raw'),
                                   cdx_df=resdic.get('cdx_dftop100'),
                                   missing_fill_df=resdic.get('missing_fill_by_name'),
+                                  ue_reasons_df=resdic.get('postScoreMetric_reasons'),
                                   run_date=fidag,
                                   universe_stamp={
                                       'universe': resdic.get('universe'),
@@ -2233,7 +2234,7 @@ DIVIDEND_YIELD_IMPLAUSIBLE_PCT = 25.0
 
 def writeBoAggToCSV(fb_df, mscore, cscore, baseurl, api_key, ntopagg, fname_AggScoretop,
                     flag_df=None, raw_df=None, universe_stamp=None, cdx_df=None,
-                    missing_fill_df=None, run_date=None):
+                    missing_fill_df=None, run_date=None, ue_reasons_df=None):
     """raw_df : resdic['postScoreMetric_raw'] -- the UNWEIGHTED, UN-NORMALISED metric
     frame.  Required to publish any metric under its own name: `fb_df` is postRank,
     whose metric columns are all `z x w` (see the CycleHeat note below).  ALSO the primary
@@ -2815,6 +2816,27 @@ def writeBoAggToCSV(fb_df, mscore, cscore, baseurl, api_key, ntopagg, fname_AggS
                       '!!! SIGN-INVERTED against the metric. Publishing a gap, not a wrong number.'
                       % fname_AggScoretop)
         gdg.bar_print('!' * 78)
+    #  THE UNUSUAL-EARNINGS PAIR (2026-12-16) -- published RAW from the same frame and for the
+    #  same reason as CycleHeat: both carry NEGATIVE weights, so postRank's z x w column would
+    #  read upside down.  AN UNMEASURABLE CELL IS BLANK (delta review D-2): the raw snapshot is
+    #  blanked by `postBoRank.ue_publish_raw`, and `<col>_reason` says why (short-history,
+    #  vendor-gap, no-ttm-block, zero-pretax, ...; '' = measured).  The fill the scorer charged
+    #  is in the score, never in this cell.  If the raw frame is absent the CycleHeat block above
+    #  has already said so; the columns are omitted.
+    if raw_df is not None:
+        _ue_rs = (ue_reasons_df.set_index('source')
+                  if ue_reasons_df is not None and 'source' in ue_reasons_df.columns else None)
+        for _ue_col in ('earningsVsHistory', 'nonOperatingShare'):
+            if _ue_col in getattr(raw_df, 'columns', []):
+                _ue = raw_df.set_index('source')[_ue_col]
+                BoComp_tocsv[_ue_col] = [_ue.get(s, np.nan) for s in symblist]
+                _rc = _ue_col + '_reason'
+                if _ue_rs is not None and _rc in _ue_rs.columns:
+                    BoComp_tocsv[_rc] = [_ue_rs[_rc].get(s, 'not recorded') for s in symblist]
+                else:
+                    BoComp_tocsv[_rc] = 'not recorded'
+                    gdg.bar_print('NOTE: %s published without per-name reasons -- a blank '
+                                  'cell\'s cause is not recorded this run' % _ue_col)
     # moatScore -- raw by construction (merged post-weighting by Sbocker, after the
     # postBoWrapper call); see above.
     if 'moatScore' in fbdf_tocsv.columns:

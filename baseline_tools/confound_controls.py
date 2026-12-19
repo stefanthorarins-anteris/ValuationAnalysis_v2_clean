@@ -77,6 +77,7 @@ import createDicts as cdic
 import postBoRank as pbr
 import stage2_metrics as sm
 import decile_test as dt
+import stage2_pit as s2
 import attribution_arms as aa
 
 
@@ -148,7 +149,9 @@ def mcap_by_source(panel_path, buy):
     """
     cdx = pd.read_pickle(panel_path)["cdx_df"].copy()
     cdx["date"] = pd.to_datetime(cdx["date"], errors="coerce")
-    cdx = cdx[cdx["date"] <= pd.Timestamp(buy)].copy()
+    #  Rows PUBLIC by `buy` (stage2_pit.slice_available, review F2-1), not period-started.
+    _, cdx = s2.slice_available(None, cdx, buy)
+    cdx = cdx.copy()
     if not _usd_mcap_available(cdx):
         cols = getattr(cdx, "columns", [])
         msg = _MCAP_BLOCKED.format(
@@ -286,7 +289,8 @@ def deployed_topn(psm, bs, normalizer, price_source, buy, eval_, n_pool=100,
         w[c] = normed[c].values * ws[c]
     frame = pd.concat([normed[normed.columns.difference(w.columns)], w], axis=1)
     ranked = pbr.getAggScore(frame)[["source", "AggScore"]]
-    cell, bench = dt.measurement_cell(ranked, price_source, buy, eval_, verbose=False)
+    cell, bench = dt.measurement_cell(ranked, price_source, buy, eval_, verbose=False,
+                                      report_takeover=True)
     cell = cell.sort_values("AggScore", ascending=False)
     rows = []
     for n in tops:
@@ -363,7 +367,8 @@ def main():
             D = A if arm.startswith(("A2", "A6", "A7")) else B
             mc = mc_a if arm.startswith(("A2", "A6", "A7")) else mc_b
             scores, info = aa.score(D["psm"], norm)
-            cell, bench = dt.measurement_cell(scores, ps, buy, eval_, verbose=False)
+            cell, bench = dt.measurement_cell(scores, ps, buy, eval_, verbose=False,
+                                              report_takeover=True)
             cell = cell.merge(aa.n_missing_per_name(D["psm"]), on="source", how="left")
             cell["mcap"] = cell["source"].map(mc)
             ra = D["rows_asof"]

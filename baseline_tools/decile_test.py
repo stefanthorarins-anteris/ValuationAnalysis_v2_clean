@@ -139,21 +139,32 @@ def universe_aggscore(dmdic, D=BUY, nq_stage1=8, nq_stage2=16, norm="zscore",
 # --------------------------------------------------------------------------- #
 #  Returns + the cell                                                         #
 # --------------------------------------------------------------------------- #
-def build_price_source(prices_csv=None, prices_2025_csv=None):
+def build_price_source(prices_csv=None, prices_2025_csv=None, takeover=True, log=print):
+    """The real-grid PriceSource WITH THE TAKEOVER RULE ATTACHED, through the same helper the
+    pipeline uses (`pipeline_analysis._attach_takeover`) -- delta review D-3.  A bare
+    PriceSource never emits `last_day`, so PRICED_STATUSES kept nothing extra and bought-out
+    value picks still dropped out of the decile cell and refit's target.  refit,
+    confound_controls and attribution_arms all build their source here.  The state
+    (ON / OFF / UNAVAILABLE) is recorded on the source and printed; `takeover=False` switches
+    the rule off on purpose."""
+    import pipeline_analysis as pa
     pd_dir = os.path.join(_HERE, "price_data")
-    return rc.PriceSource(prices_csv or os.path.join(pd_dir, "real_prices.csv"),
-                          supp_csv=prices_2025_csv or os.path.join(pd_dir,
-                                                                   "real_prices_2025.csv"))
+    return pa.real_price_source(prices_csv or os.path.join(pd_dir, "real_prices.csv"),
+                                supp_csv=prices_2025_csv or os.path.join(
+                                    pd_dir, "real_prices_2025.csv"),
+                                configdic={"takeover": 1 if takeover else 0}, log=log)
 
 
 def measurement_cell(scores, price_source, buy=BUY, eval_=EVAL, cdx_df=None,
-                     min_cdx_rows=0, verbose=True):
+                     min_cdx_rows=0, verbose=True, report_takeover=None):
     """Join realized 36-month total returns; keep only names PRICED AT BOTH ENDS.
 
-    `status == 'ok'` is exactly "real buy leg and real eval leg" -- the terminal-value
-    policy (used when the eval leg is missing) is deliberately NOT invoked here: a decile
-    median must not be a mixture of realized returns and exit approximations.  The excluded
-    counts are reported so the exclusion is visible, not silent.
+    Kept: `returns_core.PRICED_STATUSES` -- `ok` (real buy leg and real eval leg) and
+    `last_day` (stopped trading inside the window, valued at its last traded day + URTH carry
+    under the 2026-12-16 takeover ruling; a bare `status == 'ok'` dropped those, which is the
+    bias against value picks the ruling removed -- review F3-1).  The terminal-value policy
+    (stale last price / -100% floor) is still NOT invoked here.  The excluded counts are
+    reported so the exclusion is visible, not silent.
 
     min_cdx_rows : optional SCORABILITY floor -- require >= this many cdx rows as of the buy
         anchor.  Stage-1 will score a name off a single row, and a score built on one
@@ -164,20 +175,29 @@ def measurement_cell(scores, price_source, buy=BUY, eval_=EVAL, cdx_df=None,
     ret = rc.compute_returns(list(scores["source"]), buy, eval_, price_source)
     bench = rc.benchmark_return(price_source, buy, eval_, require_exact=True)
     df = scores.merge(ret, left_on="source", right_on="ticker", how="left")
-    cell = df[df["status"] == "ok"].copy()
+    cell = df[df["status"].astype(str).isin(rc.PRICED_STATUSES)].copy()
     n_priced = len(cell)
     n_thin = 0
     if min_cdx_rows and cdx_df is not None:
-        d = pd.to_datetime(cdx_df["date"], errors="coerce")
-        cnt = cdx_df.loc[d <= pd.Timestamp(buy)].groupby("source").size()
+        #  Rows PUBLIC by the anchor (stage2_pit.slice_available), not merely period-started.
+        _, _pub = s2.slice_available(None, cdx_df, buy)
+        cnt = _pub.groupby("source").size()
         keep = set(cnt[cnt >= min_cdx_rows].index)
         n_thin = int((~cell["source"].isin(keep)).sum())
         cell = cell[cell["source"].isin(keep)].copy()
     cell["excess"] = cell["total_return"] - bench
+    #  The takeover line prints whenever `verbose`, and on its own for a caller that is
+    #  otherwise quiet (`report_takeover=True`: confound_controls, attribution_arms -- R2-2).
+    if verbose if report_takeover is None else report_takeover:
+        _tk = rc.takeover_counts(df)
+        print("%smeasurement_cell: takeover=%s  valued %d, FELL THROUGH (not in daily cache) %d"
+              % ("!!! " if _tk["n_uncached"] else "", rc.takeover_state(price_source),
+                 _tk["n_valued"], _tk["n_uncached"]), flush=True)
     if verbose:
-        print("measurement_cell: %s -> %s | URTH %+.4f | scored %d, priced-both-ends %d "
-              "(no_buy %d, eval-missing %d)%s"
+        print("measurement_cell: %s -> %s | URTH %+.4f | scored %d, priced %d "
+              "(of which takeover last_day %d; no_buy %d, eval-missing %d)%s"
               % (buy, eval_, bench, len(df), n_priced,
+                 int((df["status"] == rc.STATUS_LAST_DAY).sum()),
                  int((df["status"] == "no_buy").sum()),
                  int((df["status"] == "terminal").sum()),
                  ("; dropped %d with <%d cdx rows as of the anchor -> CELL n=%d"

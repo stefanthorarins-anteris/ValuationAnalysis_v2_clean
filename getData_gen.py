@@ -738,6 +738,14 @@ _NON_COMMON_NAME_PATTERNS = (
     ('notes-in-context', r'\bnotes?\s*[-–]\s*\d|\bnotes?\s+d(?:ue|ated)\b'
                          r'|\b(?:fixed|floating)[- ]rate\s+notes?\b'
                          r'|\b(?:jr|sr)\s*(?:sub\s*)?nt\b|\bnt\s*\d'),
+    # FMP TRUNCATES baby-bond names at the coupon: "Oxford Square Capital Corp. - 6" (OXSQZ,
+    # 6.25% notes), "B. Riley Financial, Inc. - 6.75", "Great Elm Capital Corp. - 8.125",
+    # "First Internet Bancorp - Fixed-", "Conifer Holdings, Inc. - Senior".  The `%` that
+    # coupon-rate needs was cut off.  ANCHORED AT THE END of the name, requiring the " - "
+    # separator and a coupon-sized number (one or two integer digits), so a trade name with a
+    # number in it ("3M", "Hotel 101") or a trailing year cannot match.
+    # Measured 2026-12-16: 4 registry lines and 4 live-list lines match, all notes.
+    ('truncated-coupon', r'\s-\s*(?:\d{1,2}(?:\.\d+)?|fixed-?|senior)\s*$'),
 )
 _NON_COMMON_NAME_RES = tuple((tag, re.compile(pat, re.I))
                              for tag, pat in _NON_COMMON_NAME_PATTERNS)
@@ -770,6 +778,29 @@ _PREFERRED_SUFFIX_RE = re.compile(r'-P[A-Z]{0,3}$')
 # UAA (UA+A), WLYB, LILAK, UONEK, METCB, FOXA, NWSA, CENTA, ASBA, RDIB and PPLC.
 _INSTRUMENT_TAIL_RE = re.compile(r'^(P[A-Z]?|[A-Z]?[RUWZ]|[PRUWZ][A-Z])$')
 
+# RULE D -- the US FIFTH-LETTER issue code, read off the symbol ALONE (2026-12-16).
+# A US-listed common has a root of at most four letters; a fifth letter is Nasdaq's issue
+# code.  Rule C can only read that code when the four-letter sibling is IN THE SAME FRAME,
+# and on the dead side of a PIT universe it never is -- the common is still trading, so it
+# is in the live list, not the delisted registry.  That is how GAINM (Gladstone Investment
+# Series preferred, FMP name = the issuer's name verbatim), the SPAC W/U/R lines and FAGNX
+# (a Fidelity mutual-fund share class; the registry has no `type` column, so the live
+# `type == 'stock'` gate never ran on it) reached the backtest.
+# ONLY the codes that are never a common share: G H I convertible debt, M N O P preferred,
+# R rights, T with-warrants/rights, U units, W warrants, X mutual fund, Z misc (baby bonds,
+# equity units).  DELIBERATELY NOT the share-class or common-variant codes -- A B K L (GOOGL,
+# LSXMK, DISCA, UHALB are commons), C D E F J Q S V Y.  L is the one that hurts: Nasdaq uses
+# it for both a share class (GOOGL) and notes (GAINL, OXSQL), so a bare-L notes line stays a
+# known gap unless its name gives it away.
+# SCOPED TO NASDAQ / NYSE / AMEX, NOT TO "any bare US symbol": OTC five-letter lines ending
+# in U are LLC membership units (LKCRU, ACEEU, GGROU, UCASU) -- the only equity of a real
+# operating company.  Needs an exchange column (`exchangeShortName`, or the registry's
+# `exchange`); a frame without one is left to rules A-C exactly as before.
+# MEASURED on the 2026-08-04 live list (51,703 type=='stock' lines) and the 2026-07-13
+# delisted registry (9,277): every newly removed line read by hand; none is a common.
+_US_ISSUE_CODE_EXCHANGES = frozenset({'NASDAQ', 'NYSE', 'AMEX'})
+_US_ISSUE_CODE_RE = re.compile(r'^[A-Z]{4}[GHIMNOPRTUWXZ]$')
+
 
 def _sym_base(s):
     """Ticker without its exchange suffix ('ACRI-A.ST' -> 'ACRI-A')."""
@@ -780,46 +811,16 @@ def _sym_exchange_suffix(s):
     return s.rsplit('.', 1)[1] if '.' in s else ''
 
 
-def filter_non_common_instruments(df, verbose=True, log_csv=True):
-    """Drop debt / preferred / warrant / rights lines that FMP types as 'stock'.
 
-    Returns the filtered frame.  Every removal is logged with the rule that caught it
-    (loud stdout summary + a dated CSV) so the exclusion list is auditable and never
-    silent.  Requires 'symbol'; uses 'name' when present.
+def non_common_reasons(df):
+    """Series aligned to `df`: the rule that marks each line as NOT a common share, or ''.
 
-    THIS FILTER STAYS, AND IT LOSES ITS BURDEN OF COMPLETENESS (2026-08-05).
-    carveOut's canonical-choice dedup now collapses each issuer to one line and PICKS the
-    canonical member, so a non-common line that has a sibling in the pool no longer needs
-    catching HERE -- if it slips through, dedup simply prefers the sibling. That removes
-    the property that has actually been failing: this filter had to be COMPLETE, and it
-    never could be (it is three ANGLO rules -- English debt vocabulary, the US/Nordic
-    `-P<letters>` suffix, and a shared symbol prefix -- so it caught 1 of 196 Korean
-    preferreds and 0 of 1,046 restored Continental names).
-
-    BUT IT IS STILL NEEDED, because canonical-choice cannot pick a better sibling that is
-    not in the pool. MEASURED on the live 2026-08-04 list, all 51,703 type=='stock' lines
-    (i.e. the RAW available-traded capture, NOT intersected with the statement-symbol
-    list -- state the population, because the design spec's figures are 902/760/142 on a
-    slightly narrower one and the two must not be conflated):
-      * it removes 1,097 lines;
-      *   912 (83%) have a surviving same-normalised-name sibling in the live list, so
-          canonical-choice would have handled them anyway;
-      *   185 (17%) DO NOT, and those are catchable only by a detector: name:rights 48,
-          name:coupon-rate 42, preferred-suffix 40, name:preferred-class 27,
-          name:warrant 22, name:notes-in-context 3, name:maturity 3.
-      * RULE C (`symbol-extension`, 468 removals) is the one rule that is now purely a
-        COST OPTIMISATION: 0 of its 468 removals lack a sibling, so dedup covers 100% of
-        them. Keeping it saves ~5 statement calls per line pre-fetch and keeps them out of
-        the Stage-2 z-pool (which dedup does not police); it is no longer load-bearing for
-        correctness.
-    So: DO NOT WIDEN this filter, and DO NOT "fix" SHARE_CLASS_FILTER_KNOWN_GAPS below --
-    WHLRD, WHLRL and BWNB all have siblings in the pool and canonical-choice handles all
-    three (BWNB in particular is grouped by the K1 statement key despite the truncated
-    FMP name that defeats every name-based rule). Widening a removal rule is where a
-    deleted common comes from; that is the expensive error and it is now avoidable.
+    THE ONE DEFINITION of "non-common" -- `filter_non_common_instruments` (the live universe)
+    and `universe_pit.non_common_registry_symbols` (the dead side of a PIT universe) both read
+    it, so the two sides cannot drift into different rules.  Requires 'symbol'; uses 'name'
+    and the exchange (`exchangeShortName`, else `exchange`) when present.  Pure: no printing,
+    no CSV.
     """
-    if df is None or 'symbol' not in getattr(df, 'columns', []) or df.empty:
-        return df
     sym = df['symbol'].astype(str)
     name = df['name'].astype(str) if 'name' in df.columns else pd.Series('', index=df.index)
     bases = sym.map(_sym_base)
@@ -864,6 +865,70 @@ def filter_non_common_instruments(df, verbose=True, log_csv=True):
     hit_c = sym.isin(ext_hits)
     reason[hit_c & (reason == '')] = 'symbol-extension'
 
+    # rule D -- the US fifth-letter issue code (see `_US_ISSUE_CODE_RE`).  Runs LAST so a
+    # line rule C already explains keeps that label; D only adds the lines whose sibling
+    # common is not in this frame.
+    exch_col = ('exchangeShortName' if 'exchangeShortName' in df.columns
+                else 'exchange' if 'exchange' in df.columns else None)
+    if exch_col is not None:
+        exch = df[exch_col].astype(str).str.upper()
+        hit_d = exch.isin(_US_ISSUE_CODE_EXCHANGES) & sym.str.match(_US_ISSUE_CODE_RE)
+        reason[hit_d & (reason == '')] = 'us-issue-code:' + sym[hit_d & (reason == '')].str[-1]
+    return reason
+
+
+def filter_non_common_instruments(df, verbose=True, log_csv=True):
+    """Drop debt / preferred / warrant / rights lines that FMP types as 'stock'.
+
+    Returns the filtered frame.  Every removal is logged with the rule that caught it
+    (loud stdout summary + a dated CSV) so the exclusion list is auditable and never
+    silent.  Requires 'symbol'; uses 'name' when present.
+
+    THIS FILTER STAYS, AND IT LOSES ITS BURDEN OF COMPLETENESS (2026-08-05).
+    carveOut's canonical-choice dedup now collapses each issuer to one line and PICKS the
+    canonical member, so a non-common line that has a sibling in the pool no longer needs
+    catching HERE -- if it slips through, dedup simply prefers the sibling. That removes
+    the property that has actually been failing: this filter had to be COMPLETE, and it
+    never could be (it is three ANGLO rules -- English debt vocabulary, the US/Nordic
+    `-P<letters>` suffix, and a shared symbol prefix -- so it caught 1 of 196 Korean
+    preferreds and 0 of 1,046 restored Continental names).
+
+    BUT IT IS STILL NEEDED, because canonical-choice cannot pick a better sibling that is
+    not in the pool. MEASURED on the live 2026-08-04 list, all 51,703 type=='stock' lines
+    (i.e. the RAW available-traded capture, NOT intersected with the statement-symbol
+    list -- state the population, because the design spec's figures are 902/760/142 on a
+    slightly narrower one and the two must not be conflated):
+      * it removes 1,097 lines;
+      *   912 (83%) have a surviving same-normalised-name sibling in the live list, so
+          canonical-choice would have handled them anyway;
+      *   185 (17%) DO NOT, and those are catchable only by a detector: name:rights 48,
+          name:coupon-rate 42, preferred-suffix 40, name:preferred-class 27,
+          name:warrant 22, name:notes-in-context 3, name:maturity 3.
+      * RULE C (`symbol-extension`, 468 removals) is the one rule that is now purely a
+        COST OPTIMISATION: 0 of its 468 removals lack a sibling, so dedup covers 100% of
+        them. Keeping it saves ~5 statement calls per line pre-fetch and keeps them out of
+        the Stage-2 z-pool (which dedup does not police); it is no longer load-bearing for
+        correctness.
+    So: DO NOT WIDEN this filter, and DO NOT "fix" SHARE_CLASS_FILTER_KNOWN_GAPS below --
+    WHLRD, WHLRL and BWNB all have siblings in the pool and canonical-choice handles all
+    three (BWNB in particular is grouped by the K1 statement key despite the truncated
+    FMP name that defeats every name-based rule). Widening a removal rule is where a
+    deleted common comes from; that is the expensive error and it is now avoidable.
+
+    WIDENED ANYWAY, TWICE, ON 2026-12-16, and the reason is the one the paragraph above names
+    as the limit of dedup: "canonical-choice cannot pick a better sibling that is not in the
+    pool".  On the dead side of a PIT universe the sibling is NEVER in the pool -- it is still
+    trading -- and GAINM, OXSQZ and FAGNX each reached a backtest list that way.  Rule D (the
+    US fifth-letter issue code) and the `truncated-coupon` name pattern close those holes
+    without a sibling.  Every line either addition removes on the 2026-08-04 live list and the
+    delisted registry was printed and read; none is a common.  WHLRL / WHLRD / BWNB stay
+    known gaps (tails L and D are share-class letters too, and BWNB has four letters).
+    """
+    if df is None or 'symbol' not in getattr(df, 'columns', []) or df.empty:
+        return df
+    sym = df['symbol'].astype(str)
+    name = df['name'].astype(str) if 'name' in df.columns else pd.Series('', index=df.index)
+    reason = non_common_reasons(df)
     drop = reason != ''
     if not drop.any():
         return df

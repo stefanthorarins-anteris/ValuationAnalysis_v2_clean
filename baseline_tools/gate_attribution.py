@@ -40,8 +40,8 @@ cohort here is counted THREE WAYS and never two:
     measured-and-beat / measured-and-not / UNKNOWN
 
 An unpriceable ejected name is UNKNOWN.  It is not a save, it is not a loss, and it is never
-folded into a mean.  `measured` is `target_clauses.measured`, i.e. `status == 'ok'` -- both
-legs priced at the chartered anchors -- so a stale substituted price cannot be counted as a
+folded into a mean.  `measured` is `target_clauses.measured`, i.e. the priced statuses (`ok`: both
+legs priced at the chartered anchors; `last_day`: the takeover rule's last-day value) -- so a stale substituted price cannot be counted as a
 gate outcome any more than it can be counted as a target observation.
 
 THE PER-FLAG ROLLUP IS THE WEAKEST THING HERE AND IT SAYS SO.  `stage1_veto.EJECT_MIN_FLAGS`

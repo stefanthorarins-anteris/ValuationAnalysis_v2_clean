@@ -37,6 +37,21 @@ except ImportError:
     HAS_OUTPUT_MODULE = False
 
 
+def _slice_available(bm, cdx, D):
+    """(bm, cdx) as they stood at D under the PUBLICATION-date rule: a statement row is
+    usable only once it was filed.  Delegates to baseline_tools/stage2_pit.slice_available,
+    the one rule every backtest slice goes through (delta review D-5, 2026-12-19); a raw
+    `date <= D` cut admits the quarter ending at D months before it was filed.  BoMetric
+    rows take their cdx row's availability; a BoMetric row with no cdx row is dropped.
+    Imported lazily -- stage2_pit pulls in postBoRank."""
+    import os
+    bt_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "baseline_tools")
+    if bt_dir not in sys.path:
+        sys.path.append(bt_dir)          # appended: root modules keep precedence
+    import stage2_pit
+    return stage2_pit.slice_available(bm, cdx, D)
+
+
 def _get_price_from_cdx(cdx_df, symbol, target_date):
     """
     Get price for a symbol nearest to target_date from cdx_df.
@@ -162,9 +177,8 @@ def run_scenario(dmdic, buy_year, eval_years, topn, verbose=True):
     buy_date = pd.Timestamp(f"{buy_year}-12-31")
     eval_date = pd.Timestamp(f"{buy_year + eval_years}-12-31")
     
-    # Filter to point-in-time for ranking
-    bm_filtered = BoMetric_df[BoMetric_df['date'] <= buy_date].copy()
-    cdx_filtered = cdx_df[cdx_df['date'] <= buy_date].copy()
+    # Filter to point-in-time for ranking: only statements PUBLIC at buy date
+    bm_filtered, cdx_filtered = _slice_available(BoMetric_df, cdx_df, buy_date)
     
     if bm_filtered.empty:
         return None
@@ -317,8 +331,8 @@ def run_ols_metrics_vs_returns(dmdic, topn=100, min_stocks=500, verbose=True):
     buy_date = pd.Timestamp(f"{buy_year}-12-31")
     eval_date = max_date
     
-    # Filter to point-in-time for BoMetric
-    bm_filtered = BoMetric_df[BoMetric_df['date'] <= buy_date].copy()
+    # Filter to point-in-time for BoMetric (publication date, from the cdx filing fields)
+    bm_filtered, _ = _slice_available(BoMetric_df, cdx_df, buy_date)
     
     # Get unique symbols that have BoMetric data at buy date
     symbols = bm_filtered['source'].unique().tolist()
@@ -619,8 +633,8 @@ def run_postrank_ols(dmdic, verbose=True):
     if verbose:
         print(f"Historical analysis: Buy {buy_date.date()}, Eval {eval_date.date()} (~{max_date.year - buy_year} years)")
     
-    # Filter to point-in-time
-    bm_filtered = BoMetric_df[BoMetric_df['date'] <= buy_date].copy()
+    # Filter to point-in-time (publication date, from the cdx filing fields)
+    bm_filtered, _ = _slice_available(BoMetric_df, cdx_df, buy_date)
     
     # Get ALL unique symbols available at buy date
     symbols = bm_filtered['source'].unique().tolist()

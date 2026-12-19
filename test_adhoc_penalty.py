@@ -68,7 +68,13 @@ def test_the_bucket_is_NOT_a_metric_and_does_NOT_perturb_sigma_abs_w():
     penalty is an ABSOLUTE additive adjustment applied OUTSIDE the normalised weighted-z sum,
     so it must not be a member of the vector -- and importing this module must not have made
     it one."""
-    assert sw.sum_abs(sw.DEPLOYED) == 1.0
+    #  Since 2026-12-16 the deployed set sums to its DECLARED total (WEIGHT_SET_SUM_ABS): 1.0
+    #  for the block-model set, which IS deployed (ACTIVE_WEIGHT_SET == WEIGHT_SET_PRE_UE), and
+    #  1 - UE_HELD_UNSPENT for the unusual-earnings CANDIDATE set (scoringWeights B.5c).  The
+    #  invariant this test is about -- the penalty is NOT a vector member -- is unchanged.
+    assert sw.sum_abs(sw.DEPLOYED) == pytest.approx(
+        sw.WEIGHT_SET_SUM_ABS[sw.ACTIVE_WEIGHT_SET], abs=1e-15)
+    assert sw.sum_abs(sw.WEIGHT_SETS[sw.WEIGHT_SET_PRE_UE]) == 1.0
     assert ap.PENALTY_COLUMN not in sw.METRIC_KEYS
     assert ap.PENALTY_COLUMN not in sw.DEPLOYED
     for label in sw.COHORT_LABELS:

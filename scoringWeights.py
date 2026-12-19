@@ -87,6 +87,9 @@ POSTNEW_KEYS = (
     'longTermDebtChange',
     'interestCoverage',
     'navPerShareGrowth',
+    #  2026-12-16: the unusual-earnings pair (section B.5c).  Appended, per the rule above.
+    'earningsVsHistory',
+    'nonOperatingShare',
 )
 
 # all 23 keys in EMISSION order (postBm block, then postNew block).
@@ -501,6 +504,93 @@ def _apply_transfer(vector, transfer):
 DEPLOYED_DERIVED = dict(DEPLOYED)
 DEPLOYED = _apply_transfer(DEPLOYED, THESIS_TRANSFER)
 
+# --- B.5c  THE UNUSUAL-EARNINGS REPLACEMENT -- named weight sets (owner, 2026-12-16) ------ #
+# WHAT IT DOES.  The N block ("is the E at a cycle peak") was carried by `CycleHeat` (-0.085) and
+# `EPStoEPSmean` (+0.056667).  The unusual-earnings diagnostic
+# (projects/investment-filter/reports/unusual-earnings-2026-12-16) found:
+#   * `earningsVsHistory` (A) -- this year's net income against the company's own median year --
+#     worst decile worse than the rest on median AND loss share in 4 of 5 anchors; it does
+#     EPStoEPSmean's job (Spearman 0.70 between them) on annual sums instead of an EPS EWMA;
+#   * `nonOperatingShare` (C) -- the share of pre-tax income from below the operating line --
+#     worst decile worse in 5 of 5 anchors on median;
+#   * `CycleHeat`'s hottest decile did BETTER than the rest in 5 of 5 anchors: as a penalty it
+#     was pointing the wrong way on this sample.
+# The owner's proposal: A = 0.10, C = 0.035 (both PENALTIES, negative weights, scored on the fixed
+# one-sided ruler postBoRank.FIXED_ONE_SIDED_RULER), CycleHeat = 0, EPStoEPSmean = 0.
+#
+# *** A CANDIDATE, NOT THE DEPLOYED SET (2026-12-16, later the same day). ***  Measured on the
+# PIT backtest it did not clearly improve the top 20, so the block-model vector stays DEPLOYED
+# and this set is a named, selectable candidate (`weight_set(WEIGHT_SET_UE)` /
+# `rank_all_anchors(..., weights=WEIGHT_SET_UE)`).  The two metrics are still COMPUTED and
+# PUBLISHED in every run at weight 0.
+#
+# HOW, AND WHY NOT THROUGH THE BLOCK MODEL.  The same reasoning as the thesis transfer (B.5b):
+#   * a block-model edit (re-assigning N, or moving W_N) reaches the five COHORT vectors through
+#     Rule PROP, and Mining's largest weight IS CycleHeat -- the ruling was about the general pool;
+#   * the owner named two numbers, and 0.10 : 0.035 is not a tau ratio, so the block model could
+#     only approximate them.
+# So it is a post-derivation, GENERAL-VECTOR-ONLY replacement of the N block's two members, and
+# every other weight is BIT-IDENTICAL to the pre-change vector -- which is what makes the
+# comparison between the two sets a comparison of exactly the named change.
+#
+# Sigma|w| IS NOT 1 FOR THIS SET, AND THAT IS DELIBERATE.  The N block held W_N = 0.141667; A + C
+# take 0.135 of it and the other 0.006667 is HELD UNSPENT rather than spread across the other
+# eighteen weights.  Renormalising would move every other weight by +0.67% and blur the A/B
+# comparison for a number nobody asked to move.  `_validate()` asserts Sigma|w| = 1 - the
+# declared residue EXACTLY, so a stray edit still halts the import.  If the owner wants the
+# residue spent, the lever is UE_REPLACEMENT, not a renormalisation.
+#
+# SWITCHABLE.  `WEIGHT_SETS` holds both vectors under names; `ACTIVE_WEIGHT_SET` picks which one
+# is DEPLOYED (what getPostDict, the live run and every default backtest read) -- today the
+# block-model set.  To score the candidate without editing this file, pass it to the backtest:
+#   depth_horizon_grid.rank_all_anchors(..., weights=WEIGHT_SET_UE) -> weight_override.
+UE_REPLACEMENT = {
+    'CycleHeat':          0.0,
+    'EPStoEPSmean':       0.0,
+    'earningsVsHistory': -0.100,
+    'nonOperatingShare': -0.035,
+}
+#  The part of the N budget the replacement leaves unspent (see above).
+UE_HELD_UNSPENT = (abs(DEPLOYED['CycleHeat']) + abs(DEPLOYED['EPStoEPSmean'])
+                   - abs(UE_REPLACEMENT['earningsVsHistory'])
+                   - abs(UE_REPLACEMENT['nonOperatingShare']))
+
+WEIGHT_SET_PRE_UE = 'pre_unusual_earnings'
+WEIGHT_SET_UE = 'unusual_earnings'
+
+
+def _apply_replacement(vector, replacement):
+    """Overwrite the named metrics; refuse a name that is not a metric key."""
+    out = dict(vector)
+    for metric, w in replacement.items():
+        if metric not in out:
+            raise RuntimeError('scoringWeights: UE_REPLACEMENT names %r, which is not a '
+                               'metric key' % metric)
+        out[metric] = float(w)
+    return out
+
+
+WEIGHT_SETS = {
+    WEIGHT_SET_PRE_UE: dict(DEPLOYED),                         # block model + thesis transfer
+    WEIGHT_SET_UE: _apply_replacement(DEPLOYED, UE_REPLACEMENT),
+}
+#  The Sigma|w| each named set must have -- checked exactly by `_validate()`.
+WEIGHT_SET_SUM_ABS = {
+    WEIGHT_SET_PRE_UE: 1.0,
+    WEIGHT_SET_UE: 1.0 - UE_HELD_UNSPENT,
+}
+ACTIVE_WEIGHT_SET = WEIGHT_SET_PRE_UE
+DEPLOYED = dict(WEIGHT_SETS[ACTIVE_WEIGHT_SET])
+
+
+def weight_set(name):
+    """A FRESH {metric: w} copy of a named weight set, in emission order.  Raises on an
+    unknown name (a typo must not silently score the default vector)."""
+    if name not in WEIGHT_SETS:
+        raise KeyError('scoringWeights: unknown weight set %r; known: %s'
+                       % (name, sorted(WEIGHT_SETS)))
+    return {k: WEIGHT_SETS[name][k] for k in METRIC_KEYS}
+
 # --- B.6  what a future editor needs to know before touching a tier --------- #
 # THE THESIS MARGIN ("Bound 2-prime"): `earnYield` must be the LARGEST SINGLE |w| in the
 # general vector -- the legibility property behind "P/E is essentially the final boss".  It
@@ -619,6 +709,8 @@ LEGACY = {
     'longTermDebtChange':         0,     # did not exist pre-2026-07-14 -- see the note above
     'interestCoverage':           0,     # did not exist pre-2026-07-14 -- see the note above
     'navPerShareGrowth':          0,     # did not exist pre-2026-07-14 -- see the note above
+    'earningsVsHistory':          0,     # did not exist pre-2026-07-14 -- see the note above
+    'nonOperatingShare':          0,     # did not exist pre-2026-07-14 -- see the note above
 }
 
 
@@ -1058,6 +1150,7 @@ def _validate():
     if len(METRIC_KEYS) != len(canon):
         raise RuntimeError('scoringWeights: duplicate key in METRIC_KEYS')
     named = [('DEPLOYED', DEPLOYED), ('LEGACY', LEGACY)]
+    named += [('WEIGHT_SETS[%r]' % k, v) for k, v in WEIGHT_SETS.items()]
     named += [('COHORT_WEIGHTS_RAW[%r]' % k, v) for k, v in COHORT_WEIGHTS_RAW.items()]
     for name, vec in named:
         missing = sorted(canon - set(vec))
@@ -1068,13 +1161,26 @@ def _validate():
                 'missing=%s extra=%s. Every weight vector must cover EXACTLY the %d '
                 'keys in METRIC_KEYS -- a missing key silently scores that metric at '
                 'weight 1.0 downstream.' % (name, missing, extra, len(METRIC_KEYS)))
-    tot = sum_abs(DEPLOYED)
-    if abs(tot - 1.0) > _SUM_TOL:
-        raise RuntimeError(
-            'scoringWeights: DEPLOYED no longer normalises -- Sigma|w| = %.17g, '
-            'expected 1.0. Re-weighting is fine, but the vector must still sum to 1 '
-            '(every published AggScore range and the presentation chip assume it).'
-            % tot)
+    #  EVERY NAMED SET at its declared Sigma|w| (B.5c): 1.0 for the block-model vector, and
+    #  1.0 minus the declared held-unspent residue for the unusual-earnings set.  A stray edit
+    #  to either still halts the import.
+    if set(WEIGHT_SET_SUM_ABS) != set(WEIGHT_SETS) or ACTIVE_WEIGHT_SET not in WEIGHT_SETS:
+        raise RuntimeError('scoringWeights: WEIGHT_SET_SUM_ABS / ACTIVE_WEIGHT_SET do not match '
+                           'WEIGHT_SETS (%s)' % sorted(WEIGHT_SETS))
+    #  DEPLOYED first, against its ACTIVE set's declared total, so an edit to DEPLOYED itself is
+    #  reported as a normalisation failure rather than only as "DEPLOYED is not the set".
+    checks = [('DEPLOYED (= %r)' % ACTIVE_WEIGHT_SET, DEPLOYED, ACTIVE_WEIGHT_SET)]
+    checks += [('weight set %r' % name, vec, name) for name, vec in WEIGHT_SETS.items()]
+    for label, vec, name in checks:
+        tot = sum_abs(vec)
+        if abs(tot - WEIGHT_SET_SUM_ABS[name]) > _SUM_TOL:
+            raise RuntimeError(
+                'scoringWeights: %s no longer normalises -- Sigma|w| = %.17g, expected %.17g. '
+                'Re-weighting is fine, but the vector must still sum to its declared total '
+                '(every published AggScore range and the presentation chip assume it).'
+                % (label, tot, WEIGHT_SET_SUM_ABS[name]))
+    if DEPLOYED != WEIGHT_SETS[ACTIVE_WEIGHT_SET]:
+        raise RuntimeError('scoringWeights: DEPLOYED is not WEIGHT_SETS[%r]' % ACTIVE_WEIGHT_SET)
     for z in DELIBERATELY_ZEROED:
         if z not in canon:
             raise RuntimeError('scoringWeights: DELIBERATELY_ZEROED names %r, which is '

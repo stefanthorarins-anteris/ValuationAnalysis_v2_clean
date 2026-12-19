@@ -116,12 +116,16 @@ def l1_mask_for(keys):
 #  Fast cached PIT context (Stage-1 cached; Stage-2 finish per weight)        #
 # --------------------------------------------------------------------------- #
 class FastPitContext:
-    def __init__(self, dmdic, merged, registry, carve="off"):
+    def __init__(self, dmdic, merged, registry, carve="off", configdic=None, log=print):
         self.dmdic, self.merged, self.registry = dmdic, merged, registry
         self.carve = carve
         self._uni = {}
         self._norm = {}      # as_of -> psm_norm (cached Stage-1 + metric loop)
-        self.price_source = rc.PriceSource(PRICES, supp_csv=PRICES_2025)
+        #  The target the tuner fits must keep bought-out picks: takeover rule ON by default
+        #  (configdic {'takeover': 0} opts out), through the one builder -- round-2 R2-2.
+        import pipeline_analysis as pa
+        self.price_source = pa.real_price_source(PRICES, supp_csv=PRICES_2025,
+                                                 configdic=configdic, log=log)
         pb, pn = cdic.getPostDict()
         self._base_ws = {**{k: pb[k]["w"] for k in pb}, **{k: pn[k]["w"] for k in pn}}
 
@@ -135,7 +139,7 @@ class FastPitContext:
                 #  construction (see carve_general_universe).
                 uni = sorted(dh.carve_general_universe(
                     uni, self.merged["cdx_df"], self.dmdic.get("Tickers_df"),
-                    lambda *a: None,
+                    lambda *a: None, as_of=as_of,
                     coverage_scope=set(self.dmdic["cdx_df"]["source"].dropna().unique()),
                     #  register Q-93: replay evidence, per anchor, never the run's.
                     replay_label='tunerun_%s' % as_of))
@@ -156,8 +160,10 @@ class FastPitContext:
         cdx["date"] = pd.to_datetime(cdx["date"], errors="coerce")
         bm = bm[bm["source"].isin(uni)]
         cdx = cdx[cdx["source"].isin(uni)]
-        bm_pit = s2._sort_newest_first(bm[bm["date"] <= D])
-        cdx_pit = s2._sort_newest_first(cdx[cdx["date"] <= D])
+        #  LOCKSTEP with reproduce_pit_top: rows public by D (stage2_pit.slice_available).
+        _bm_av, _cdx_av = s2.slice_available(bm, cdx, D)
+        bm_pit = s2._sort_newest_first(_bm_av)
+        cdx_pit = s2._sort_newest_first(_cdx_av)
         meandic = csf.getAves2(bm_pit)
         BoScore_df = csf.simpleScore_fromDict(
             bm_pit, meandic["BoMetric_ave"], meandic["BoMetric_dateAve"], 8)
@@ -384,7 +390,8 @@ class CohortPartition:
             #  coverage_scope = the LIVE sources: the PIT universe includes delisted
             #  entities that a profile-derived sector map cannot cover (see
             #  carveOut.partition_universe's coverage-guard block).
-            part = co.partition_universe(bs, self.merged["cdx_df"],
+            part = co.partition_universe(bs, s2.slice_available(None, self.merged["cdx_df"],
+                                                                as_of)[1],
                                          self.dmdic.get("Tickers_df"),
                                          mcap_floor=25e6, cohort_head=25,
                                          coverage_scope=set(

@@ -543,5 +543,10 @@ def test_the_deployed_weights_still_normalise_over_the_canonical_key_set():
     E-1's business -- the ruler must keep operating on a normalised vector over the
     canonical key set -- so that is what is asserted, against `METRIC_KEYS` rather than
     against a literal count that a future re-weighting will move again."""
-    assert sw.sum_abs(sw.DEPLOYED) == pytest.approx(1.0, abs=1e-12)
+    #  Since 2026-12-16 the deployed set sums to its DECLARED total (WEIGHT_SET_SUM_ABS): 1.0 for
+    #  the block-model set, which is the deployed one; 1 - UE_HELD_UNSPENT for the unusual-
+    #  earnings CANDIDATE (scoringWeights B.5c).  The block-model set sums to exactly 1.
+    assert sw.sum_abs(sw.DEPLOYED) == pytest.approx(
+        sw.WEIGHT_SET_SUM_ABS[sw.ACTIVE_WEIGHT_SET], abs=1e-12)
+    assert sw.sum_abs(sw.WEIGHT_SETS[sw.WEIGHT_SET_PRE_UE]) == pytest.approx(1.0, abs=1e-12)
     assert set(sw.DEPLOYED) == set(sw.METRIC_KEYS)

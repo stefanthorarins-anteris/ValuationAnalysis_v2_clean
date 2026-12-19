@@ -424,7 +424,8 @@ def main():
     rows, dtabs, cells = [], {}, {}
     for name, psm, norm in ARMS:
         scores, info = score(psm, norm)
-        cell, bench = dt.measurement_cell(scores, ps, args.buy, args.eval_, verbose=False)
+        cell, bench = dt.measurement_cell(scores, ps, args.buy, args.eval_, verbose=False,
+                                          report_takeover=True)
         miss = n_missing_per_name(psm)
         cell = cell.merge(miss, on="source", how="left")
         rows_asof = B["rows_asof"] if (name.startswith("B") or name.startswith("C") or name.startswith("A4") or name.startswith("A5")) else A["rows_asof"]

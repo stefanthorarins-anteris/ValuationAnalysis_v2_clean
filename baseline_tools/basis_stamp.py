@@ -34,6 +34,31 @@ EJECTED_RE = re.compile(r",\s*(\d+)\s+ejected\)")
 
 UNSTAMPED = "un-vetoed (basis not stamped)"
 
+#  THE TAKEOVER RULE IS PART OF THE BASIS (review F3-2, 2026-12-19).  Whether a stopped-trading
+#  pick is valued at its last day or dropped as terminal depends on whether the resolver could
+#  be built on THIS machine (price_data/ is git-ignored), so two runs that differ on it are on
+#  different bases even when every scoring flag agrees.  The state rides at the END of the
+#  per-anchor stamp, so `kind` keeps it (ON vs OFF anchors read MIXED) and `tag` carries it.
+#  The per-anchor FALL-THROUGH COUNT (picks not in the daily cache) is a magnitude, not a
+#  basis, and is reported beside the stamp (depth_horizon_grid / pipeline_analysis), not in it.
+#  NOT ANCHORED AT THE END (delta review D-4): `of()` appends "-- N anchor(s), a-b ejected
+#  each" after the kind, and callers append provenance, so the marker is found ANYWHERE -- an
+#  end-anchored match lost it and `tag(of(...))` read plain VETOED for ON, OFF and pre-change
+#  runs alike.
+TAKEOVER_RE = re.compile(r"\s*\[takeover=(ON|OFF|UNAVAILABLE)\]")
+
+
+def with_takeover(basis, state):
+    """`basis` with the takeover state appended (idempotent: an existing state is replaced)."""
+    b = TAKEOVER_RE.sub("", str(basis or UNSTAMPED))
+    return "%s [takeover=%s]" % (b, state)
+
+
+def takeover_of(basis):
+    """'ON' / 'OFF' / 'UNAVAILABLE' from a stamp, or None when the stamp predates the field."""
+    m = TAKEOVER_RE.search(str(basis or ""))
+    return m.group(1) if m else None
+
 
 def kind(basis):
     """The KIND of measurement basis, with the per-anchor magnitude stripped out.
@@ -95,6 +120,11 @@ def tag(basis):
     miniature.
     """
     s = str(basis or "").strip()
+    #  The takeover state, when stamped, is part of "may I put these side by side": the tag
+    #  carries it as a suffix.  A stamp without it keeps its old tag (pre-2026-12-19 artifacts).
+    tk = takeover_of(s) if not s.startswith("MIXED") else None
+    if tk is not None:
+        return "%s/tk-%s" % (tag(TAKEOVER_RE.sub("", s)), tk)
     #  ORDER MATTERS HERE, TWICE, and both orderings were got wrong once.
     #
     #  MIXED IS TESTED FIRST because `of()` builds a MIXED string by JOINING the disagreeing

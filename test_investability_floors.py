@@ -686,13 +686,26 @@ def test_the_adverse_absence_multiplier_LEVEL():
     assert all(m > 1.0 for m in pbr.ADVERSE_ABSENCE_MULTIPLIER.values())
     #  a LONE adverse absence at EPStoEPSmean's own weight share must land near the measured
     #  +0.052 advantage -- neutralising it, not doubling it
-    w = abs(float(sw.DEPLOYED['EPStoEPSmean'])) / sw.sum_abs(sw.DEPLOYED)
+    #  ASSERTED ON THE BLOCK-MODEL SET since 2026-12-16, where EPStoEPSmean still carries its
+    #  0.0567 and therefore still confers the fill advantage the multiplier is sized against.
+    block = sw.WEIGHT_SETS[sw.WEIGHT_SET_PRE_UE]
+    w = abs(float(block['EPStoEPSmean'])) / sw.sum_abs(block)
     pts = math.ceil(w * pbr.ADVERSE_ABSENCE_MULTIPLIER['EPStoEPSmean']
                     / pbr.IMPUTED_LADDER_STEP)
     cost = ap.WEIGHT * pts
     assert 0.035 <= cost <= 0.075, (
         'a lone adverse EPStoEPSmean absence now costs %.4f AggScore, which is no longer the '
         'same order as the +0.052 advantage the multiplier is sized to remove' % cost)
+    #  It is ALSO the deployed set again (2026-12-16, later): the unusual-earnings set is a
+    #  candidate only.
+    assert sw.DEPLOYED == block
+    #  *** UNDER THE CANDIDATE UNUSUAL-EARNINGS SET THE CHARGE WOULD BE INERT -- STATED. ***
+    #  That set gives EPStoEPSmean w = 0 (scoringWeights B.5c), so its median fill confers NO
+    #  advantage and the x2.0 charge costs nothing: both sides of the neutralisation are zero,
+    #  which is consistent rather than a silent loss.  A recent-loss name now scores 0 on
+    #  `earningsVsHistory` (one-sided: no reward for a cold year).  If the owner wants recent
+    #  losses to keep paying, that is a new instrument and a decision -- reported 2026-12-16.
+    assert float(sw.WEIGHT_SETS[sw.WEIGHT_SET_UE]['EPStoEPSmean']) == 0.0
 
 
 def test_the_fill_report_EMITS_the_adverse_columns_and_they_are_COMMENSURABLE():

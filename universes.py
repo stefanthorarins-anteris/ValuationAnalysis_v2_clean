@@ -767,11 +767,16 @@ CURATED3K_SAMPLE_DENOMINATOR = 1000
 #  That cost is the price of the closure property and it was accepted deliberately.
 CURATED3K_SIZING = {
     'TSX': 641, 'PAR': 582, 'AMS': 104,         # taken whole
-    'NYSE': 445, 'NASDAQ': 620, 'LSE': 529,     # sampled at 17.0%, closed UPWARD
+    'NYSE': 445, 'NASDAQ': 597, 'LSE': 529,     # sampled at 17.0%, closed UPWARD
     'KSC': 223, 'KOE': 111,                     # sampled at 25.0%, closed UPWARD
     'STO': 1, 'XETRA': 2,                       # pins on unwired venues (EMBELL.ST etc.)
 }
-CURATED3K_ESTIMATED_MEMBERS = sum(CURATED3K_SIZING.values())      # 3,258
+CURATED3K_ESTIMATED_MEMBERS = sum(CURATED3K_SIZING.values())      # 3,235
+#  RE-MEASURED 2026-12-16: 3,258 -> 3,235.  The share-class filter's rule D (the US
+#  fifth-letter issue code) and its `truncated-coupon` name pattern remove 23 NASDAQ lines
+#  from this universe on the same 2026-08-04 table -- every one a non-common instrument
+#  (CHSCM/N/O/P and HBANM preferreds, TCBIO, XOMAO, LBRDP, SPAC units/warrants/rights,
+#  BTSGU tangible equity units).  The replay is the measurement; NASDAQ carries the change.
 
 #  PER-COHORT FILL, MEASURED not guessed (2026-08-06).  Derived by replaying the base rule
 #  over the live 2026-08-04 table, intersecting with the saved 2026-01-08 panel (1,719
@@ -797,13 +802,14 @@ CURATED3K_ESTIMATED_MEMBERS = sum(CURATED3K_SIZING.values())      # 3,258
 #  the closed count (x1.070) with the panel shares unchanged; `test_universes` now asserts
 #  the sum matches, so the two cannot drift apart again.
 CURATED3K_COHORT_ESTIMATE = {
-    'general': 2419,            # 74.2% -- comfortably above 100, so the top-100 cut and
+    'general': 2403,            # 74.2% -- comfortably above 100, so the top-100 cut and
                                 #          the veto's survivor count are real numbers
-    'Mining': 356,              # 10.9%
-    'BalanceSheetFin': 252,     #  7.7%  FIN-3
-    'FinManager': 96,           #  2.9%  FIN-2
-    'REIT': 95,                 #  2.9%
+    'Mining': 353,              # 10.9%
+    'BalanceSheetFin': 250,     #  7.7%  FIN-3
+    'FinManager': 95,           #  2.9%  FIN-2
+    'REIT': 94,                 #  2.9%
     'InvestmentVehicle': 40,    #  1.2%  FIN-1 -- the thinnest, and the one to watch
+    #  (re-scaled x0.993 to the 3,235 base on 2026-12-16; the shares are unchanged)
 }
 
 #  Fetch cost, on the SAME basis as TEST_UNIVERSE_API_CALLS: 5 statement calls per source
@@ -821,7 +827,7 @@ CURATED3K_COHORT_ESTIMATE = {
 #  nothing failed -- it is tightened to +-0.05 h alongside this, so the guard actually
 #  guards.  The band is a DERIVED quantity: re-derive it from CURATED3K_API_CALLS whenever
 #  the member count moves.
-CURATED3K_API_CALLS = 5 * CURATED3K_ESTIMATED_MEMBERS + 3        # ~16,293
+CURATED3K_API_CALLS = 5 * CURATED3K_ESTIMATED_MEMBERS + 3        # ~16,178
 CURATED3K_WALLCLOCK_HOURS = (3.6, 5.2)
 
 # --------------------------------------------------------------------------- #
@@ -1014,7 +1020,7 @@ def curated3k_manifest():
 #  IT IS ASSERTED BY TEST, NOT BY THIS ARGUMENT.  `test_universes` replays BOTH     #
 #  definitions through the REAL `tickerfilterWrapper` over the live 2026-08-04       #
 #  `available_traded_raw` capture and asserts set inclusion, member for member       #
-#  (3,258 in, 6,036 out, 0 missing).  The argument below is why it HOLDS; the test   #
+#  (3,235 in, 6,004 out, 0 missing).  The argument below is why it HOLDS; the test   #
 #  is why we know.                                                                  #
 #                                                                               #
 #  ---------------------------------------------------------------------------  #
@@ -1150,7 +1156,7 @@ CURATED6K_SAMPLE_DENOMINATOR = CURATED3K_SAMPLE_DENOMINATOR
 #  inherited silently.
 CURATED6K_SIZING = {
     'LSE': 891,        # CUR3K 529   sampled 17.0% -> 22.0%
-    'NASDAQ': 870,     # CUR3K 620   sampled 17.0% -> 22.0%
+    'NASDAQ': 838,     # CUR3K 597   sampled 17.0% -> 22.0%  (870 before rule D, 2026-12-16)
     'STO': 697,        # CUR3K   1   pins only -> WHOLE
     'XETRA': 689,      # CUR3K   2   pins only -> WHOLE
     'NYSE': 671,       # CUR3K 445   sampled 17.0% -> 22.0%
@@ -1164,15 +1170,16 @@ CURATED6K_SIZING = {
     'LIS': 35,         # CUR3K   0   NEVER FETCHED -> WHOLE
     'ICE': 20,         # CUR3K   0   NEVER FETCHED -> WHOLE
 }
-CURATED6K_ESTIMATED_MEMBERS = sum(CURATED6K_SIZING.values())      # 6,036
+CURATED6K_ESTIMATED_MEMBERS = sum(CURATED6K_SIZING.values())      # 6,004
+#  6,036 -> 6,004 on 2026-12-16: rule D removes 32 NASDAQ instrument lines (see CUR3K above).
 
 #  THE RATE-SCALED FORMULA IN `expected_count` ANSWERS 5,492 FOR THIS DEFINITION, i.e. it
-#  understates the replayed count by 544 (~9%), because no per-code factor can express
+#  understates the replayed count by 512 (~9%), because no per-code factor can express
 #  "kept for a reason that lives on a different exchange code".  The gap is four times
-#  CUR3K's +135 for exactly the reason the compromise note gives: six more take-all venues
+#  CUR3K's +112 for exactly the reason the compromise note gives: six more take-all venues
 #  means far more upward closure.  Recorded as data so the two answers can be compared
 #  rather than one quietly replacing the other.
-CURATED6K_FORMULA_GAP = 544
+CURATED6K_FORMULA_GAP = 512      # 544 before the 2026-12-16 rule-D re-measure
 
 #  NO COHORT TABLE, AND THAT IS DELIBERATE.  `CURATED3K_COHORT_ESTIMATE` is derived by
 #  intersecting the base rule with the saved 2026-01-08 panel, because `carveOut.classify`
@@ -1353,7 +1360,7 @@ UNIVERSES = {
         label='AD-HOC CURATED ~3,250 -- TSX PAR AMS whole + NYSE NASDAQ LSE @17% and '
               'KSC KOE @25% of issuer NAMES resolved PER ISSUER at the most permissive '
               'rate, plus 40 pinned dedup/veto cases and their siblings '
-              '(3,258 pre-filter) -- ~16,300 calls, ~3.6-5.2 h fetch',
+              '(3,235 pre-filter) -- ~16,200 calls, ~3.6-5.2 h fetch',
         exchanges=CURATED3K_TAKE_ALL + tuple(sorted(CURATED3K_SAMPLED)),
         symbols=None, every_exchange=False, was=None,
         sample=dict(CURATED3K_SAMPLED),
@@ -1373,15 +1380,15 @@ UNIVERSES = {
               'stock_NA1_EU1 venue WHOLE except NYSE NASDAQ LSE @22%, plus KSC KOE @40% '
               'of issuer NAMES resolved PER ISSUER at the most permissive rate, plus the '
               'same 40 pinned dedup/veto cases and their siblings '
-              '(6,036 pre-filter) -- ~30,200 calls, ~6.7-9.6 h fetch',
+              '(6,004 pre-filter) -- ~30,000 calls, ~6.7-9.6 h fetch',
         exchanges=CURATED6K_TAKE_ALL + tuple(sorted(CURATED6K_SAMPLED)),
         symbols=None, every_exchange=False, was=None,
         sample=dict(CURATED6K_SAMPLED),
         must_include=CURATED3K_MUST_INCLUDE_SYMBOLS,
         note='stock_CUR3K IS A STRICT SUBSET OF THIS UNIVERSE -- replayed through the '
-             'real wrapper over the live 2026-08-04 capture, 3,258 in, 6,036 out, 0 '
+             'real wrapper over the live 2026-08-04 capture, 3,235 in, 6,004 out, 0 '
              'missing, asserted by test. That is what makes the two runs comparable: '
-             'every difference is attributable to the 2,778 ADDED names, not to a '
+             'every difference is attributable to the 2,769 ADDED names, not to a '
              'reshuffled sample. IT DOES NOT FIX THE POWER PROBLEM -- the binding '
              'constraint on K-2 was measured to be the number of independent 3-year '
              'WINDOWS (~2.3), not names (pooled n was 2,984 against a 1,730 '
@@ -1587,7 +1594,7 @@ def note(name):
 #  a cross-listed issuer that misses the sample threshold is KEPT because one of     #
 #  its lines sits on a take-all venue, and no per-code factor can express "kept for  #
 #  a reason that lives on a different exchange code".  Measured, the formula          #
-#  understates stock_CUR3K by 135 and stock_CUR6K by 544.  So where a REPLAY exists,  #
+#  understates stock_CUR3K by 112 and stock_CUR6K by 512.  So where a REPLAY exists,  #
 #  the replay is what `expected_count` returns.                                      #
 #                                                                               #
 #  KEYED BY FINGERPRINT, NOT BY NAME.  This is the close for the staleness path the  #
@@ -1604,8 +1611,8 @@ def note(name):
 REPLAYED_MEMBER_COUNTS = {
     #  name: (definition_fingerprint, resolved member count)
     #  Both replayed against the live 2026-08-04 `available_traded_raw` capture.
-    'stock_CUR3K': ('844b3eaf1ea2', CURATED3K_ESTIMATED_MEMBERS),   # 3,258, replayed 2026-08-06
-    'stock_CUR6K': ('718712e8d985', CURATED6K_ESTIMATED_MEMBERS),   # 6,036, replayed 2026-08-21
+    'stock_CUR3K': ('844b3eaf1ea2', CURATED3K_ESTIMATED_MEMBERS),   # 3,235, replayed 2026-12-16
+    'stock_CUR6K': ('718712e8d985', CURATED6K_ESTIMATED_MEMBERS),   # 6,004, replayed 2026-12-16
 }
 
 
@@ -1885,7 +1892,7 @@ def run_banner(name, resolved_count=None):
             '!!!   this definition is                     : %s' % stale[1],
             '!!! "expected members" below is therefore the RATE-SCALED FORMULA, which',
             '!!! UNDERSTATES a sampled universe (it cannot model per-issuer upward',
-            '!!! closure -- measured gaps: CUR3K +135, CUR6K +544). Re-replay the',
+            '!!! closure -- measured gaps: CUR3K +112, CUR6K +512). Re-replay the',
             '!!! definition offline and update REPLAYED_MEMBER_COUNTS before quoting a',
             '!!! member count or a fetch length from this run.',
             bang,

@@ -83,6 +83,8 @@ PLAYBOOK_METRICS = [
     'freeCashFlowPerShareGrowth', 'moatScore', 'CycleHeat',
     'shareCountChange', 'longTermDebtChange',
     'interestCoverage', 'navPerShareGrowth',
+    #  2026-12-16: the unusual-earnings pair (scoringWeights B.5c) -- both dimensionless.
+    'earningsVsHistory', 'nonOperatingShare',
 ]
 
 # Fields that must NEVER be aggregated as a cohort distribution (absolute-currency or
@@ -259,6 +261,14 @@ def _pool_raw_fast(sources, cdx_df, nq=16):
         # on these lines already scales its window to the filer's frequency; CycleHeat was the
         # one that did not, so the reference artifact reported a different h than the deck.
         r['CycleHeat'] = sm.cycleheat(t, rpy=_rpy)
+        #  2026-12-16: the unusual-earnings pair -- the SAME shared functions the scorer calls.
+        #  MEASURED VALUES ONLY (delta review D-2): an unmeasurable cell is NaN (blank marker,
+        #  and absent from the peer distribution), with `<col>_reason` saying why.  The fill
+        #  the scorer charges for it is never shown as a value.
+        for _ue_col in sm.UE_SCORING_FILL_COLUMNS:
+            _sv, _raw, _why = sm.ue_metric_for_scoring(_ue_col, t)
+            r[_ue_col] = _raw
+            r[_ue_col + '_reason'] = _why
         rows.append(r)
     return pd.DataFrame(rows)
 
@@ -361,6 +371,88 @@ def cohort_stats_long(raw_pools):
                                        'min', 'p10', 'p25', 'p50', 'p75', 'p90', 'max'])
 
 
+#  An unmeasurable unusual-earnings cell is published BLANK with `<col>_reason` beside it
+#  (delta review D-2; round-2 check R2-1).  A blank cell with no recorded reason -- an older
+#  pickle, a caller that threads none -- says so in words; it is never blank-with-nothing.
+UE_REASON_NOT_RECORDED = 'reason not recorded in this pickle'
+UE_REASON_DERIVED_SUFFIX = ' (derived at replay)'
+
+
+def _carry_ue_reasons(out, general_raw, metrics_present):
+    """`out` with `<col>_reason` placed right after each unusual-earnings column it shows.
+
+    Taken from `general_raw` when it carries the reason; otherwise '' for a measured cell and
+    UE_REASON_NOT_RECORDED for a blank one.  A reason on a measured cell ('' = computed) stays
+    ''.  Non-UE columns are untouched."""
+    import stage2_metrics as sm
+    for m in [c for c in sm.UE_SCORING_FILL_COLUMNS if c in metrics_present]:
+        rc = m + '_reason'
+        if rc in general_raw.columns:
+            why = out['source'].map(general_raw.drop_duplicates('source')
+                                    .set_index('source')[rc])
+        else:
+            why = pd.Series(np.nan, index=out.index, dtype=object)
+        blank = out[m].isna()
+        known = why.notna() & ~why.astype(str).isin(['', 'not recorded', 'nan'])
+        #  blank: its reason, else not-recorded (never blank-with-nothing); measured: ''.
+        why = pd.Series(np.where(blank, np.where(known, why.astype(str),
+                                                 UE_REASON_NOT_RECORDED), ''),
+                        index=out.index, dtype=object)
+        if rc in out.columns:
+            out = out.drop(columns=[rc])
+        out.insert(list(out.columns).index(m) + 1, rc, why.astype(object).values)
+    return out
+
+
+def attach_ue_reasons(raw_pool, reasons_df=None, cdx_df=None):
+    """(raw_pool with `<col>_reason` columns, how) for the unusual-earnings pair.
+
+    reasons_df : the run's `postScoreMetric_reasons` (live, or a pickle that saved it) --
+                 mapped by source onto a COPY (not merged), so the frame keeps its basis
+                 stamp and order.  how = 'recorded'.
+    cdx_df     : for a pickle WITHOUT recorded reasons -- the reasons are DERIVED at replay by
+                 the same `stage2_metrics.ue_metric_for_scoring` the run used, over the
+                 pickle's own cdx.  A cell whose derived reason is not '' is BLANKED (an
+                 older raw snapshot held the scoring fill there, which reads like a measured
+                 number) and the reason says it was derived.  A name the cdx cannot rebuild
+                 reads UE_REASON_NOT_RECORDED.  how = 'derived'.
+    Neither    : returned as is; `raw_top_table` then labels blank cells not-recorded.
+                 how = 'not recorded'.
+    """
+    import stage2_metrics as sm
+    if raw_pool is None or 'source' not in getattr(raw_pool, 'columns', []):
+        return raw_pool, 'not recorded'
+    cols = [c for c in sm.UE_SCORING_FILL_COLUMNS if c in raw_pool.columns]
+    if not cols:
+        return raw_pool, 'not recorded'
+    if reasons_df is not None and 'source' in getattr(reasons_df, 'columns', []):
+        add = [c for c in reasons_df.columns if c != 'source' and c not in raw_pool.columns]
+        if add:
+            raw_pool = raw_pool.copy()
+            m = reasons_df.drop_duplicates('source').set_index('source')
+            for c in add:
+                raw_pool[c] = raw_pool['source'].map(m[c])
+        return raw_pool, 'recorded'
+    if cdx_df is None:
+        return raw_pool, 'not recorded'
+    derived = _pool_raw_fast(list(raw_pool['source']), cdx_df)
+    raw_pool = raw_pool.copy()
+    for c in cols:
+        rc = c + '_reason'
+        if rc not in derived.columns:
+            raw_pool[rc] = UE_REASON_NOT_RECORDED
+            continue
+        why = raw_pool['source'].map(derived.drop_duplicates('source')
+                                     .set_index('source')[rc])
+        blank = why.notna() & (why.astype(str) != '')
+        raw_pool.loc[blank.values, c] = np.nan
+        raw_pool[rc] = [UE_REASON_NOT_RECORDED if (w is None or (isinstance(w, float)
+                                                                  and np.isnan(w)))
+                        else ('' if w == '' else str(w) + UE_REASON_DERIVED_SUFFIX)
+                        for w in why]
+    return raw_pool, 'derived'
+
+
 def raw_top_table(top_rank_df, labels, dist_pools, top_raw_pool=None,
                   with_percentiles=True):
     """ARTIFACT 1 (+ ARTIFACT 3 folded in as <metric>_pct).
@@ -378,7 +470,8 @@ def raw_top_table(top_rank_df, labels, dist_pools, top_raw_pool=None,
                    name's percentile within its OWN cohort's FULL distribution (ARTIFACT 3).
 
     The RAW metric values come from top_raw_pool / dist_pools (never from top_rank_df,
-    whose metric columns are the post-normalize z-scores).
+    whose metric columns are the post-normalize z-scores).  Each unusual-earnings column
+    shown is followed by `<col>_reason` (`_carry_ue_reasons`; R2-1).
     """
     general_raw = top_raw_pool if top_raw_pool is not None else dist_pools.get('general')
     if general_raw is None or general_raw.empty:
@@ -406,6 +499,7 @@ def raw_top_table(top_rank_df, labels, dist_pools, top_raw_pool=None,
     for m in metrics_present:                      # mirror the scorer's inf -> NaN
         raw_block[m] = _finite_series(raw_block[m])
     out = out.merge(raw_block, on='source', how='left')
+    out = _carry_ue_reasons(out, general_raw, metrics_present)
 
     # moatScore raw column: the raw-pool merge above already brought it in when the pool
     # carried it (moatScore is in PLAYBOOK_METRICS).  Otherwise fall back to the shipped
@@ -530,6 +624,20 @@ METRIC_BASIS = {
                          'is bVpRatio); it asks whether the stated NAV COMPOUNDS. '
                          'Non-positive or absent endpoints are REFUSED',
     'CycleHeat': 'self-normalised z, capped [-3,3] (unitless)',
+    'earningsVsHistory': 'trailing-year net income minus the median of up to 10 prior one-year '
+                         'sums, over their mean absolute value (unitless; HIGHER = more '
+                         'windfall-like; weight 0 deployed, NEGATIVE in the candidate set). '
+                         'Missing for a data reason (gap, zero denominator) is FILLED at 1.1537, '
+                         'the typical charge. Fewer than 3 prior years '
+                         'is FILLED at 2.341, the screened-universe p90 -- short history costs. '
+                         'A filled value is SCORED, never shown: the cell is blank and '
+                         'earningsVsHistory_reason says why',
+    'nonOperatingShare': '(pre-tax income - operating income) / |pre-tax income| over the '
+                         'trailing year (unitless; POSITIVE = profit from below the operating '
+                         'line; weight 0 deployed, NEGATIVE in the candidate set). '
+                         'Not measurable (no valid trailing year, a missing leg, zero pre-tax '
+                         'income) is FILLED at 0.0131, the typical charge -- scored, never '
+                         'shown: the cell is blank and nonOperatingShare_reason says why',
     'grahamNumberToPrice': 'ratio of trailing-year Graham to price (unitless)',
     #  =========================================================================== #
     #  THESE THREE NAME THEIR **WINDOW**, NOT JUST THEIR DIMENSION                  #
@@ -732,6 +840,13 @@ def emit_live(resdic, fidag, datasource, tickerfilter, out_dir='.'):
 
     labels = resdic.get('carveout_labels')
     top_raw_pool = resdic.get('postScoreMetric_raw')
+    #  The blanked unusual-earnings cells carry their reason into ARTIFACT 1 (delta review D-2).
+    #  Assigned on a copy (not merged), so the frame keeps its basis stamp and order; and
+    #  raw_top_table now CARRIES them into ARTIFACT 1 (round-2 check R2-1).
+    #  A results pickle saved before the reasons existed carries none: derive them from its own
+    #  cdx, so a -loadboresults replay never shows a blank cell with nothing beside it (R3-1).
+    top_raw_pool, _ = attach_ue_reasons(top_raw_pool, resdic.get('postScoreMetric_reasons'),
+                                        cdx_df=resdic.get('cdx_df'))
     membership = resdic.get('carve_full_membership')
 
     moatdf = resdic.get('moatdf')
@@ -843,16 +958,22 @@ def emit_from_saved(dmdic, out_dir='.', date_str=None, datasource=None):
         stored = dmdic.get('carve_full_membership') is not None
         has_raw = dmdic.get('postScoreMetric_raw') is not None
         top_raw_pool = None
+        ue_how = 'recomputed'
         if has_raw:
-            top_raw_pool = _merge_moat({'general': dmdic['postScoreMetric_raw']},
-                                       moatdf)['general']
+            #  Reasons as the run recorded them; an older pickle has none, so they are
+            #  DERIVED from its own cdx (round-2 check R2-1) -- never blank-with-nothing.
+            raw_snap, ue_how = attach_ue_reasons(dmdic['postScoreMetric_raw'],
+                                                 dmdic.get('postScoreMetric_reasons'),
+                                                 dmdic['cdx_df'])
+            top_raw_pool = _merge_moat({'general': raw_snap}, moatdf)['general']
         art1, art2 = build(dist_pools, top_rank_df, dmdic['carveout_labels'],
                            top_raw_pool=top_raw_pool, with_percentiles=True)
         n_full = sum(len(v) for v in membership.values())
         note = ("case %d: carve-on. FULL-membership stats over %d names%s; ARTIFACT-1 raw "
-                "from %s." % (1 if stored else 2, n_full,
-                             "" if stored else " (carve RE-DERIVED from local pickles)",
-                             "captured raw" if has_raw else "recomputed full general pool"))
+                "from %s; unusual-earnings reasons %s." % (
+                    1 if stored else 2, n_full,
+                    "" if stored else " (carve RE-DERIVED from local pickles)",
+                    "captured raw" if has_raw else "recomputed full general pool", ue_how))
         case = 1 if stored else 2
     else:
         # ---- Case 3: pre-carve -> ARTIFACT 1 only ----------------------------

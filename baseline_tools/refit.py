@@ -246,8 +246,12 @@ def build_anchor(dmdic, buy, eval_, price_source, topn_pool=100):
     bm["date"] = pd.to_datetime(bm["date"], errors="coerce")
     cdx["date"] = pd.to_datetime(cdx["date"], errors="coerce")
     D = pd.Timestamp(buy)
-    bm_pit = bm[bm["date"] <= D].sort_values(["source", "date"], ascending=[True, False])
-    cdx_pit = cdx[cdx["date"] <= D].sort_values(["source", "date"], ascending=[True, False])
+    #  Rows PUBLIC by D (stage2_pit.slice_available) -- the same rule reproduce_pit_top
+    #  applies.  `date` is the quarter START, so `date <= D` scored quarters not yet filed,
+    #  and this pool is what weight fitting runs on (review F2-1).
+    bm_pit, cdx_pit = s2.slice_available(bm, cdx, D)
+    bm_pit = bm_pit.sort_values(["source", "date"], ascending=[True, False])
+    cdx_pit = cdx_pit.sort_values(["source", "date"], ascending=[True, False])
     if bm_pit.empty:
         return None
 
@@ -307,13 +311,21 @@ def build_anchor(dmdic, buy, eval_, price_source, topn_pool=100):
 
     ret = rc.compute_returns(list(normed["source"]), buy, eval_, price_source)
     bench = rc.benchmark_return(price_source, buy, eval_, require_exact=True)
-    ret = ret[ret["status"] == "ok"].copy()
+    #  PRICED picks (`ok` + takeover-valued `last_day`), not `status == "ok"`: the latter
+    #  drops bought-out value picks from the fit target (review F3-1).
+    _tk = rc.takeover_counts(ret)
+    print("%s[takeover] refit %s: state=%s  valued %d, FELL THROUGH (not in daily cache) %d"
+          % ("!!! " if _tk["n_uncached"] else "", D.strftime("%Y-%m-%d"),
+             rc.takeover_state(price_source), _tk["n_valued"], _tk["n_uncached"]), flush=True)
+    ret = rc.priced(ret).copy()
     ret["excess"] = ret["total_return"] - bench
     excess = dict(zip(ret["ticker"], ret["excess"]))
 
     return {"buy": buy, "eval": eval_, "normed": normed, "group_of": group_of,
             "excess": excess, "bench": bench, "n_pool": len(normed),
             "n_priced": len(ret), "carve_ok": carve_ok,
+            "takeover": rc.takeover_state(price_source),
+            "n_takeover_valued": _tk["n_valued"], "n_takeover_uncached": _tk["n_uncached"],
             "n_general_pool": int(len(general))}
 
 

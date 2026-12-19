@@ -186,17 +186,51 @@ def build_weight_override(mode):
     so never weighted/summed); BoScore goes 0.1 -> 1.  This is exactly "naive
     equal-weight over the metrics stage-2 actually uses."
     """
+    #  A NAMED WEIGHT SET (scoringWeights.WEIGHT_SETS, 2026-12-16) -> that full vector, so the
+    #  pre-change configuration can be scored beside the deployed one without editing any
+    #  file: `weights=scoringWeights.WEIGHT_SET_PRE_UE`.  The FULL vector is returned (every
+    #  key), so nothing falls back to the deployed default for a key the set does not list.
+    #  A DICT is taken as an explicit full override -- for a one-off dose-response arm; it must
+    #  cover every getPostDict key, because a key it omits would silently keep the deployed
+    #  weight.
+    import scoringWeights as _sw
+    if isinstance(mode, dict):
+        missing = sorted(set(_sw.METRIC_KEYS) - set(mode))
+        if missing:
+            raise ValueError("weights dict must cover every metric key; missing %s" % missing)
+        return dict(mode)
+    if mode in _sw.WEIGHT_SETS:
+        return _sw.weight_set(mode)
     if mode == "default":
         return None
     if mode == "equal":
         import createDicts as cdic
         postBm, postNew = cdic.getPostDict()
-        return {k: 1 for k in list(postBm.keys()) + list(postNew.keys())}
+        w = {k: 1 for k in list(postBm.keys()) + list(postNew.keys())}
+        #  THE UNUSUAL-EARNINGS PAIR STAYS AT 0 HERE (review F4-2, 2026-12-19).  They joined
+        #  getPostDict on 2026-12-16; at +1 the equal-weight arm would REWARD windfall earnings
+        #  (both are penalties scored on a one-sided ruler) and would no longer be comparable
+        #  with the equal-weight runs made before they existed.  0 keeps that arm unchanged.
+        for k in ("earningsVsHistory", "nonOperatingShare"):
+            if k in w:
+                w[k] = 0
+        return w
     raise ValueError(f"unknown weights mode: {mode!r}")
 
 
+def _weights_label(mode):
+    """A short, filename-safe label for a weights mode: the mode string itself, or, for an
+    explicit dict, 'custom-' + a short stable hash of its items -- so two different dicts never
+    share a replay-evidence label (a dict's repr is neither short nor safe in a file name)."""
+    if isinstance(mode, dict):
+        import hashlib
+        h = hashlib.sha1(repr(sorted((k, float(v)) for k, v in mode.items())).encode()).hexdigest()
+        return "custom-" + h[:8]
+    return str(mode)
+
+
 def carve_general_universe(pit_universe, merged_cdx, tickers_df, log,
-                           coverage_scope=None, replay_label='depthgrid'):
+                           coverage_scope=None, replay_label='depthgrid', as_of=None):
     """Filter a survivorship PIT universe to carveOut's GENERAL pool (REIT/Mining/
     Financial cohorts routed out, issuer de-dup, $25M mcap floor) BEFORE ranking.
 
@@ -223,6 +257,11 @@ def carve_general_universe(pit_universe, merged_cdx, tickers_df, log,
     carve line below.
     """
     import carveOut as co
+    #  `as_of` -> the carve sees only rows PUBLIC by then (`stage2_pit.slice_available`).
+    #  Without it the $25M floor and the issuer dedup read each name's NEWEST market cap --
+    #  today's, applied to a historical universe.  Every PIT caller passes it.
+    if as_of is not None:
+        _, merged_cdx = s2.slice_available(None, merged_cdx, as_of)
     bs = pd.DataFrame({"source": sorted(pit_universe), "score": 0.0})
     part = co.partition_universe(bs, merged_cdx, tickers_df,
                                  mcap_floor=25e6, cohort_head=25,
@@ -317,7 +356,7 @@ def run_in_pipeline(dmdic, merged, registry, price_source, log=None,
     text = build_report(per_anchor, cells, pooled, pooled_clean)
     print("\n" + "#" * 72)
     print(f"# DEPTH x HORIZON avg-total-return GRID  (tonight's model, real prices, "
-          f"weights={weights}, carve={carve})")
+          f"weights={_weights_label(weights)}, carve={carve})")
     print("#" * 72)
     print(text, flush=True)
     return text, per_anchor
@@ -359,7 +398,7 @@ def rank_all_anchors(inputs, log, weights="default", carve="off", exchange_filte
         if wanted is not None and wid not in wanted:
             continue
         log(f"[{wid}] pit_universe + reproducing PIT ranking as-of {buy} "
-            f"(weights={weights}, carve={carve}) ...")
+            f"(weights={_weights_label(weights)}, carve={carve}) ...")
         uni = dm.pit_universe(dmdic, registry, as_of=buy,
                               exchange_filter=exchange_filter)
         if carve == "on":
@@ -372,8 +411,8 @@ def rank_all_anchors(inputs, log, weights="default", carve="off", exchange_filte
             #  replay evidence and re-create Q-93 inside the replay namespace.
             uni = sorted(carve_general_universe(
                 uni, merged["cdx_df"], tickers_df, log,
-                coverage_scope=live_sources,
-                replay_label='depthgrid_%s_w-%s_veto%d' % (wid, weights,
+                coverage_scope=live_sources, as_of=buy,
+                replay_label='depthgrid_%s_w-%s_veto%d' % (wid, _weights_label(weights),
                                                            int(bool(stage1_veto)))))
         #  STAGE-1 VETO ON BY DEFAULT HERE (2026-08-27).  This is the instrument meant to
         #  judge the CEO gates, and until now it never ran them -- so the veto could be
@@ -389,7 +428,8 @@ def rank_all_anchors(inputs, log, weights="default", carve="off", exchange_filte
         ranking = res["pool_after_norm"]  # full stage-2 ordering (depth up to ~100)
 
         uni_set = set(uni)
-        bm_pit = bm_all[(bm_all["source"].isin(uni_set)) & (bm_all["date"] <= pd.Timestamp(buy))]
+        bm_pit, _ = s2.slice_available(bm_all[bm_all["source"].isin(uni_set)],
+                                       merged["cdx_df"], buy)
         n_pit = int(bm_pit["source"].nunique())
         n_pit_live = int(bm_pit[bm_pit["source"].isin(live_sources)]["source"].nunique())
 
@@ -445,6 +485,11 @@ def _cell_from_returns(rdf, bench, scope, clean, buy, ev, h, N, n_available):
         "n_affected_eval": c["n_terminal"],
         "n_indeterminate": c["n_indeterminate"],
         "n_continued": rc.continuity_counts(rdf)["n_reattached"],
+        #  TAKEOVER RULE (review F3-2): stopped-trading picks it VALUED, and those that FELL
+        #  THROUGH because the symbol is not in the daily cache.  The second number makes two
+        #  arms incomparable when it differs, so it is a cell column, not just a log line.
+        "n_takeover_valued": rc.takeover_counts(rdf)["n_valued"],
+        "n_takeover_uncached": rc.takeover_counts(rdf)["n_uncached"],
         "n_averaged": int(len(rc.averaged_returns(rdf, floor=False))),
         "avg_ret_primary": avg_p, "avg_ret_floor": avg_f, "bench_ret": bench,
         "excess_primary": rc.excess_return(rdf, bench, floor=False),
@@ -452,9 +497,36 @@ def _cell_from_returns(rdf, bench, scope, clean, buy, ev, h, N, n_available):
     }
 
 
+def stamp_takeover(per_anchor, price_source, log=None):
+    """Write the takeover state (ON/OFF/UNAVAILABLE) into every anchor's basis stamp.
+
+    Idempotent (`basis_stamp.with_takeover` replaces an existing state), so the grid and the
+    beat-rate stage can both call it on the same `per_anchor`.  Returns the state.
+    """
+    state = rc.takeover_state(price_source)
+    for v in (per_anchor or {}).values():
+        if isinstance(v, dict):
+            v["basis"] = bstamp.with_takeover(v.get("basis"), state)
+    if log is not None and state != rc.TAKEOVER_ON:
+        log("!!! [takeover] rule is %s for this run -- stopped-trading picks are booked by the "
+            "terminal policy, NOT comparable with a takeover=ON run" % state)
+    return state
+
+
+def takeover_fallthrough_line(wid, rdf, where=""):
+    """One run-log line per anchor: valued vs fell-through-uncached; LOUD when uncached > 0."""
+    c = rc.takeover_counts(rdf)
+    loud = "!!! " if c["n_uncached"] else ""
+    return ("%s[takeover] %s%s: %d stopped-trading pick(s) valued by the rule, %d FELL THROUGH "
+            "(not in the daily cache -> terminal policy)%s"
+            % (loud, wid, (" " + where) if where else "", c["n_valued"], c["n_uncached"],
+               (", %d refused/unpriced" % c["n_unpriced"]) if c["n_unpriced"] else ""))
+
+
 def compute_grid(per_anchor, price_source):
     cells = []
     pool_rows = []  # per-pick rows tagged with rank_pos, for pooled reconstruction
+    stamp_takeover(per_anchor, price_source, log=print)
 
     for wid, buy in BUY_ANCHORS:
         if wid not in per_anchor:
@@ -487,6 +559,8 @@ def compute_grid(per_anchor, price_source):
             # ONE primitive call over the deepest slice; depth views slice this table.
             top = ranking[:max(DEPTHS)]
             rdf_full = rc.compute_returns(top, buy, ev, price_source)
+            print(takeover_fallthrough_line(wid, rdf_full, "%dm, depth<=%d" % (h, len(top))),
+                  flush=True)
 
             for N in DEPTHS:
                 rdf = rdf_full.iloc[:N]
@@ -656,6 +730,32 @@ def _continuity_lines(cells):
     ]
 
 
+def _takeover_lines(per_anchor, cells):
+    """THE TAKEOVER BASIS of this grid (review F3-2): the rule's state and, per anchor at the
+    deepest depth, how many stopped-trading picks it valued vs how many FELL THROUGH because
+    they are not in the daily cache.  Printed even when every count is zero, for the same
+    reason as `_continuity_lines`.  Compare two arms only when both are takeover=ON and their
+    fall-through counts are zero (or equal and explained)."""
+    states = sorted({bstamp.takeover_of((v or {}).get("basis")) or "not stamped"
+                     for v in (per_anchor or {}).values()})
+    deepest = max(DEPTHS)
+    sel = [c for c in cells if c.get("depth_N") == deepest and c.get("scope") != "POOLED-ALL"]
+    out = ["TAKEOVER RULE (stopped-trading picks valued at the last day + URTH carry): "
+           + " | ".join(states)]
+    total_unc = 0
+    for c in sel:
+        unc = int(c.get("n_takeover_uncached", 0) or 0)
+        total_unc += unc
+        out.append("  %s%-7s %sm  valued %3d   FELL THROUGH (not in daily cache) %3d"
+                   % ("!!! " if unc else "    ", c.get("scope"), c.get("horizon_m"),
+                      int(c.get("n_takeover_valued", 0) or 0), unc))
+    if total_unc:
+        out.append("  !!! %d pick-cell(s) fell through the takeover rule because the daily cache "
+                   "lacks them -- this grid is NOT on the same basis as one with a different "
+                   "count.  Compare arms on n_takeover_uncached." % total_unc)
+    return out
+
+
 def build_report(per_anchor, cells, pooled, pooled_clean):
     lines = []
     lines.append("=" * 100)
@@ -683,10 +783,12 @@ def build_report(per_anchor, cells, pooled, pooled_clean):
     lines.append("")
     lines += _continuity_lines(cells)
     lines.append("")
+    lines += _takeover_lines(per_anchor, cells)
+    lines.append("")
 
     lines.append("UNIVERSE & DEGENERACY FLAG (per buy anchor):")
     lines.append(f"  {'anchor':7} {'buy_date':11} {'pit_universe':>12} {'n_pit_scored':>12} "
-                 f"{'live':>6} {'dead':>6} {'rank_depth':>10}  {'basis':<10} flag")
+                 f"{'live':>6} {'dead':>6} {'rank_depth':>10}  {'basis':<22} flag")
     for wid, buy in BUY_ANCHORS:
         if wid not in per_anchor:
             lines.append(f"  {wid:7} {buy:11}  (ranking unavailable)")
@@ -698,7 +800,7 @@ def build_report(per_anchor, cells, pooled, pooled_clean):
         #  tells you WHICH rows mixed it.
         lines.append(f"  {wid:7} {buy:11} {a['universe_size']:>12} {a['n_pit_scored']:>12} "
                      f"{a['n_pit_live']:>6} {a['n_pit_dead']:>6} {a['rank_depth']:>10}  "
-                     f"{bstamp.tag(a.get('basis')):<10} {flag}")
+                     f"{bstamp.tag(a.get('basis')):<22} {flag}")
     #  THE REASON IS PRINTED, PER ANCHOR, and comes from the same table that decides the
     #  set.  It used to be a fixed paragraph about a scoring-pickle history cap that
     #  `-nrperiods 80` has since lifted -- so the report asserted a cause that no longer
@@ -794,6 +896,8 @@ def main():
                          "pass '' to disable")
     ap.add_argument("--out", required=True, help="human-readable grid output file")
     ap.add_argument("--csv", default=None, help="optional flat CSV of all cells")
+    ap.add_argument("--takeover", type=int, default=1, choices=(0, 1),
+                    help="takeover rule for stopped-trading picks (default 1 = on)")
     ap.add_argument("--weights", choices=["default", "equal"], default="default",
                     help="metric weight vector (default=production, equal=all weights 1)")
     ap.add_argument("--carve", choices=["off", "on"], default="off",
@@ -873,6 +977,11 @@ def main():
             "max_period_yield": args.derived_max_period_yield,
             "yield_denominator": args.derived_yield_denominator} if uses_panel else {}))
     log(f"[price-source] route={args.price_route}")
+    #  Takeover rule ON by default for a standalone grid too (`--takeover 0` opts out) -- R3-2.
+    #  Lazy import: pipeline_analysis imports this module.
+    import pipeline_analysis as pa
+    price_source = pa._attach_takeover(price_source, {"takeover": args.takeover}, log,
+                                       grid=[args.prices] + ([supp] if supp else []))
     if uses_panel:
         #  SURFACE the timing noise rather than hiding it: ~9-10% of names sit more than
         #  45 days before the anchor, and that is a property of the leg the reader of a

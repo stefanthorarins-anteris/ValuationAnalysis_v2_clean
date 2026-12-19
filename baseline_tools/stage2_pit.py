@@ -119,9 +119,86 @@ def _sort_newest_first(df):
     return d.sort_values(["source", "date"], ascending=[True, False])
 
 
-def _stage2_metric_loop_offline(bstop, cdxtop, nq=16):
+# --------------------------------------------------------------------------- #
+#  PUBLICATION-DATE AVAILABILITY -- the ONE as-of rule for every backtest slice #
+# --------------------------------------------------------------------------- #
+#  THE LOOK-AHEAD THIS CLOSES (2026-12-16).  `date` in cdx/BoMetric is the quarter START
+#  (periodEndDate - date: median 90 days on the 2026-08-31 panel), and every PIT slice kept
+#  `date <= D`.  So the quarter ENDING at the anchor -- filed one to three months later --
+#  was scored as if known on the anchor day.  Measured on the pool name-anchors with a real
+#  filing date, the newest row used was filed AFTER the anchor in 87.8% of cases (85-90%
+#  per anchor; MRVI 2022-Q4, filed 2023-02-28, scored at 2022-12-30).  At the 2022-12-30
+#  and 2023-12-29 anchors the newest row's period had not even ENDED (period end Dec 31).
+#
+#  THE RULE.  A row is usable at D only if it was public by D:
+#      available = fillingDate          when it is real, i.e. strictly AFTER periodEndDate;
+#                = periodEndDate + lag  otherwise (missing, or a placeholder on/before the
+#                                       period end -- 73.8% of rows on the 08-31 panel; 17%
+#                                       on US names, 92-100% on every other venue; every
+#                                       delisted-name row, whose filing date is a lag-0
+#                                       placeholder by construction).
+#  THE LAG, from the observed REAL filing lags (fillingDate - periodEndDate > 0, 08-31
+#  panel): quarterly n=66,870, p50 38 / p90 62 / p95 79 / p99 135 days -- almost all US
+#  10-Q/10-K filers, the fastest population there is, so the conservative choice sits above
+#  p95: 90 days.  Semiannual n=607 only, p50 71 / p75 123 (the tail beyond is the annual
+#  totals split in two, not a filing lag): 120 days, which is also the EU annual-report
+#  deadline (a semiannual row's period end is a fiscal year end half the time).  Unknown
+#  cadence takes the longer lag.
+#  periodEndDate missing -> the row's `date` + 91 days stands in for it.
+#  LIVE IS UNTOUCHED: the live run scores everything fetched, which is correct for today.
+AVAILABILITY_LAG_DAYS = {"quarterly": 90, "semiannual": 120}
+AVAILABILITY_LAG_DEFAULT = 120
+AVAILABLE_DATE_COLUMN = "availableDate"
+
+
+def available_date(cdx):
+    """Series aligned to `cdx`: the date each row became public (see the rule above)."""
+    date = pd.to_datetime(cdx["date"], errors="coerce")
+    pe = (pd.to_datetime(cdx["periodEndDate"], errors="coerce")
+          if "periodEndDate" in cdx.columns else pd.Series(pd.NaT, index=cdx.index))
+    pe = pe.fillna(date + pd.Timedelta(days=91))
+    fd = (pd.to_datetime(cdx["fillingDate"], errors="coerce")
+          if "fillingDate" in cdx.columns else pd.Series(pd.NaT, index=cdx.index))
+    freq = (cdx["reportingFrequency"].astype(str) if "reportingFrequency" in cdx.columns
+            else pd.Series("", index=cdx.index))
+    lag = freq.map(AVAILABILITY_LAG_DAYS).fillna(AVAILABILITY_LAG_DEFAULT).astype(int)
+    fallback = pe + pd.to_timedelta(lag, unit="D")
+    return fd.where(fd > pe, fallback)
+
+
+def slice_available(bm, cdx, D):
+    """(bm_pit, cdx_pit) -- the rows of BOTH frames that were public at D.
+
+    THE ONE FUNCTION every backtest slice goes through.  BoMetric rows carry no filing
+    fields, so each takes the availability of its cdx row, matched on (source, date); a
+    (source, date) with several cdx rows takes the LATEST of them (conservative), and a
+    BoMetric row with no cdx row is dropped -- it cannot be shown to have been public.
+    `bm` may be None (callers that only need cdx).  Inputs are not modified.
+    """
+    D = pd.Timestamp(D)
+    c = cdx.copy()
+    c["date"] = pd.to_datetime(c["date"], errors="coerce")
+    avail = (pd.to_datetime(c[AVAILABLE_DATE_COLUMN], errors="coerce")
+             if AVAILABLE_DATE_COLUMN in c.columns else available_date(c))
+    cdx_pit = c[(avail <= D).values]
+    if bm is None:
+        return None, cdx_pit
+    keymax = (pd.DataFrame({"_s": c["source"].astype(str).values,
+                            "_d": c["date"].values, "_a": avail.values})
+              .groupby(["_s", "_d"], as_index=False)["_a"].max())
+    b = bm.copy()
+    b["date"] = pd.to_datetime(b["date"], errors="coerce")
+    k = pd.DataFrame({"_s": b["source"].astype(str).values, "_d": b["date"].values})
+    ba = k.merge(keymax, on=["_s", "_d"], how="left")["_a"]
+    return b[(ba <= D).fillna(False).values], cdx_pit
+
+
+def _stage2_metric_loop_offline(bstop, cdxtop, nq=16, reasons=None):
     """Offline reproduction of postBoScoreRanking's per-ticker metric loop
     (postBoRank.py:98-441), minus DcfToPrice, with beta=1.0 for CycleHeat.
+
+    `reasons`: optional dict, filled {(source, column): reason} for the unusual-earnings pair
+    exactly as the live loop fills `nan_reasons` ('' = computed) -- delta review D-2.
 
     Returns postScoreMetric_df with columns = getPostDict keys (minus dropped)
     + 'source', matching production column names exactly.
@@ -212,6 +289,17 @@ def _stage2_metric_loop_offline(bstop, cdxtop, nq=16):
         # frequency-scaled, so omitting it here would silently re-introduce the
         # 2x-calendar-span divergence for semi-annual filers in the offline path.
         setv("CycleHeat", sm.cycleheat(tempcdx, rpy=_rpy))
+        # LOCKSTEP with postBoRank._compute_ticker_metrics (2026-12-16): the unusual-earnings
+        # pair, same shared functions.  `tempcdx` here holds only the rows public at the anchor
+        # (slice_available), so the trailing year and the short-history fill are both
+        # point-in-time without the metric itself filtering anything.
+        #  RAW vs SCORED (delta review D-2): the same helper as the live loop -- the scoring
+        #  value (fill when unmeasurable) goes into this frame; the reason is threaded out.
+        for _ue_col in sm.UE_SCORING_FILL_COLUMNS:
+            _ue_v, _ue_raw, _ue_why = sm.ue_metric_for_scoring(_ue_col, tempcdx)
+            setv(_ue_col, _ue_v)
+            if reasons is not None:
+                reasons[(ticker, _ue_col)] = _ue_why
 
     #  Enforce the rule stated in the comment block above rather than trusting it.
     _assert_offline_metric_coverage(out, assigned)
@@ -273,7 +361,7 @@ def reproduce_pit_top(dmdic, D, na1_only=True, nq_stage1=8, nq_stage2=16,
                         -- it is NOT answered by this parameter defaulting False.
 
                         POINT-IN-TIME BY CONSTRUCTION.  The veto is handed `bm_pit`/`cdx_pit`,
-                        which are already `date <= D`, so `stage1_veto._evaluate` -- which
+                        which are already public-by-D (`slice_available`), so `stage1_veto._evaluate` -- which
                         simply sorts newest-first and takes `head(WINDOW_ROWS)` of whatever it
                         is given -- can only ever see the eight newest rows AVAILABLE AT D, the
                         same rows Stage-1 scored from.  It has no independent data source and no
@@ -322,8 +410,10 @@ def reproduce_pit_top(dmdic, D, na1_only=True, nq_stage1=8, nq_stage2=16,
         bm = bm[bm["source"].isin(universe)]
         cdx = cdx[cdx["source"].isin(universe)]
 
-    bm_pit = _sort_newest_first(bm[bm["date"] <= D])
-    cdx_pit = _sort_newest_first(cdx[cdx["date"] <= D])
+    #  Publicly available at D -- not merely period-started by D (see slice_available).
+    _bm_av, _cdx_av = slice_available(bm, cdx, D)
+    bm_pit = _sort_newest_first(_bm_av)
+    cdx_pit = _sort_newest_first(_cdx_av)
     if bm_pit.empty:
         return None
 
@@ -451,7 +541,8 @@ def prepare_pit(dmdic, D, na1_only=True):
         u = na1_symbols(dmdic["Tickers_df"])
         bm = bm[bm["source"].isin(u)]
         cdx = cdx[cdx["source"].isin(u)]
-    return _sort_newest_first(bm[bm["date"] <= D]), _sort_newest_first(cdx[cdx["date"] <= D])
+    _bm_av, _cdx_av = slice_available(bm, cdx, D)
+    return _sort_newest_first(_bm_av), _sort_newest_first(_cdx_av)
 
 
 def stage1_boscore(bm_pit, nq_stage1=8, cdx_pit=None):

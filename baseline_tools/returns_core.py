@@ -119,10 +119,70 @@ STATUS_OK = "ok"
 STATUS_TERMINAL = "terminal"
 STATUS_INDETERMINATE = icont.STATUS_INDETERMINATE
 STATUS_NO_BUY = "no_buy"
+#  TAKEOVER RULE (owner ruling 2026-12-16, `takeover_value`).  OPT-IN: only produced when a
+#  takeover resolver is passed to / attached to the price source.  The pick stopped trading
+#  inside the window and is valued at its last trading day, proceeds carried in URTH to the
+#  eval date.  It IS an observation of the window (deliberately NOT in UNMEASURED_STATUSES,
+#  so `target_clauses.measured` counts it) and carries terminal_flag=False so `beat_rate`
+#  scores it on its return rather than on the missing-policy branch.
+STATUS_LAST_DAY = "last_day"
 
 #  Statuses that are NOT an observation of the window.  One definition so `target_clauses`
 #  and the grid cannot drift apart on it.
 UNMEASURED_STATUSES = (STATUS_TERMINAL, STATUS_INDETERMINATE)
+
+#  Statuses that carry a PRICED return over the window -- the set every consumer that keeps
+#  "priced picks only" must filter on (decile_test.measurement_cell, refit.build_anchor, ...).
+#  A bare `status == "ok"` silently drops the takeover-valued picks (`last_day`), which is
+#  exactly the bias against value picks the 2026-12-16 ruling removed (review F3-1).  Kept
+#  equal to "included minus UNMEASURED" -- `test_takeover_value` pins that partition.
+PRICED_STATUSES = (STATUS_OK, STATUS_LAST_DAY)
+
+
+def priced(returns_df):
+    """Rows whose return is a priced observation of the window (`PRICED_STATUSES`)."""
+    return returns_df[returns_df["status"].astype(str).isin(PRICED_STATUSES)]
+
+
+#  TAKEOVER BASIS (review F3-2).  Whether the takeover rule could run is a property of the
+#  MACHINE (the daily cache under price_data/ is git-ignored), so it is part of the measurement
+#  basis and is stamped into it (`basis_stamp.with_takeover`).  Three states, never inferred
+#  from silence: ON (resolver attached), OFF (switched off on purpose), UNAVAILABLE (asked for,
+#  could not be built -- e.g. no cached URTH daily series).
+TAKEOVER_ON = "ON"
+TAKEOVER_OFF = "OFF"
+TAKEOVER_UNAVAILABLE = "UNAVAILABLE"
+
+
+def takeover_state(price_source, takeover=None):
+    """ON / OFF / UNAVAILABLE for the takeover rule as `compute_returns` would apply it."""
+    if takeover is not None or getattr(price_source, "takeover", None) is not None:
+        return TAKEOVER_ON
+    st = getattr(price_source, "takeover_state", None)
+    return st if st in (TAKEOVER_OFF, TAKEOVER_UNAVAILABLE) else TAKEOVER_OFF
+
+
+#  PER-ROW TAKEOVER OUTCOME -- an EXTRA column `compute_returns` appends after RETURNS_COLS
+#  (RETURNS_COLS itself is unchanged: synthetic tables built from it stay valid).  Set only on
+#  rows where the rule was CONSULTED (a pick with no eval leg, or no grid buy leg):
+#    valued    the rule priced it (status last_day, or ok off the daily series)
+#    uncached  FELL THROUGH: the symbol is not in the daily cache.  This is the number that
+#              makes two arms incomparable -- a different pick set meets a different cache
+#              coverage -- so it is counted per anchor and printed loudly.
+#    unpriced  fell through for another reason (refused series, no buy leg in it, ...)
+#    off       the rule was not attached, so it could not be consulted
+TAKEOVER_COL = "takeover"
+TK_VALUED, TK_UNCACHED, TK_UNPRICED, TK_OFF = "valued", "uncached", "unpriced", "off"
+
+
+def takeover_counts(returns_df):
+    """{n_valued, n_uncached, n_unpriced, n_off} over a returns table (zeros if the column
+    is absent, e.g. a synthetic RETURNS_COLS table)."""
+    if TAKEOVER_COL not in getattr(returns_df, "columns", []):
+        return {"n_valued": 0, "n_uncached": 0, "n_unpriced": 0, "n_off": 0}
+    o = returns_df[TAKEOVER_COL].astype(str)
+    return {"n_valued": int((o == TK_VALUED).sum()), "n_uncached": int((o == TK_UNCACHED).sum()),
+            "n_unpriced": int((o == TK_UNPRICED).sum()), "n_off": int((o == TK_OFF).sum())}
 
 #  How far back the per-venue holiday fill may reach for a symbol unpriced AT an anchor.
 #
@@ -328,7 +388,37 @@ class PriceSource:
 # --------------------------------------------------------------------------- #
 #  THE PRIMITIVE                                                              #
 # --------------------------------------------------------------------------- #
-def compute_returns(tickers, buy_date, eval_date, price_source, continuity=None):
+def _takeover_row(t, buy_date, eval_date, takeover, prefix=""):
+    """One RETURNS_COLS row from the takeover resolver, or None when it is off or the name
+    stays unpriced.  Both stock legs are the DAILY series' own; total_return includes the URTH
+    carry (and dividends on an unadjusted series), so it differs from eval/buy - 1 by design."""
+    return _takeover_try(t, buy_date, eval_date, takeover, prefix)[0]
+
+
+def _takeover_try(t, buy_date, eval_date, takeover, prefix=""):
+    """(row or None, outcome) -- `_takeover_row` plus WHY it fell through (TAKEOVER_COL)."""
+    if takeover is None:
+        return None, TK_OFF
+    v = takeover(t, buy_date, eval_date)
+    if v is None or v.get("status") not in ("end", "last_day"):
+        #  "not in the daily cache" is the resolver's `no_daily_series_fetched`; a resolver
+        #  that returns None for a name is treated the same (it had nothing to read).
+        reason = "" if v is None else str(v.get("reason", ""))
+        return None, (TK_UNCACHED if (v is None or reason == "no_daily_series_fetched")
+                      else TK_UNPRICED)
+    r = float(v["total_return"])
+    st = STATUS_OK if v["status"] == "end" else STATUS_LAST_DAY
+    note = ("%stakeover: last day %s px %.6g, r_stock %.4f, URTH carry %.4f%s"
+            % (prefix, pd.Timestamp(v["last_day"]).date(), v["last_px"], v["r_stock"],
+               v["r_carry"], ("; " + v["flags"]) if v.get("flags") else ""))
+    #  An 'ok' row keeps continuity "" -- `continuity_counts` reads a non-empty string on an
+    #  'ok' row as a successor re-attachment.
+    return (t, v["buy_px"], v["last_px"], v["last_px"], r, r, False, st,
+            note if st == STATUS_LAST_DAY else ""), TK_VALUED
+
+
+def compute_returns(tickers, buy_date, eval_date, price_source, continuity=None,
+                    takeover=None):
     """Per-ticker total return over [buy_date, eval_date].  TICKER-AGNOSTIC.
 
     Parameters
@@ -343,6 +433,13 @@ def compute_returns(tickers, buy_date, eval_date, price_source, continuity=None)
                    is the DEFAULT and the fixed behaviour.  `{}` -> the map is off and the
                    pre-Q-42 terminal policy is reproduced bit-for-bit; that switch exists so
                    a test can pin the defect rather than describe it.
+    takeover     : OPT-IN takeover/delisting resolver (`takeover_value.make_resolver`), a
+                   callable (ticker, buy_date, eval_date) -> value_position dict.  None ->
+                   `price_source.takeover` if the source carries one, else OFF and every
+                   number is bit-for-bit the pre-2026-12-16 result.  Consulted ONLY on the
+                   unexplained-missing-eval branch (after continuity); a resolved pick comes
+                   back 'last_day' (or 'ok' if the daily series priced the eval date).  An
+                   unresolved one falls through to the unchanged terminal policy.
 
     Returns
     -------
@@ -359,8 +456,10 @@ def compute_returns(tickers, buy_date, eval_date, price_source, continuity=None)
       terminal_flag      : True iff no eval leg was observed for THIS pick and a policy had
                            to be applied -- 'terminal' and 'indeterminate' alike, so a caller
                            branching on it keeps treating both as missing.
-      status             : 'ok' | 'terminal' | 'indeterminate' | 'no_buy'.
+      status             : 'ok' | 'last_day' | 'terminal' | 'indeterminate' | 'no_buy'.
       continuity         : audit string when the continuity map fired; "" otherwise.
+    plus TAKEOVER_COL ('takeover', after RETURNS_COLS): the takeover rule's outcome where it
+    was consulted -- see TAKEOVER_COL / `takeover_counts`.
 
     ORDER OF THE THREE TESTS IS LOAD-BEARING.  Buy leg, then REAL eval leg, then continuity.
     A line that prices both chartered anchors is measured on its own legs and the map is
@@ -369,17 +468,42 @@ def compute_returns(tickers, buy_date, eval_date, price_source, continuity=None)
     than fighting it.
     """
     cmap = icont.load() if continuity is None else dict(continuity)
-    rows = []
+    if takeover is None:
+        takeover = getattr(price_source, "takeover", None)
+    rows, tk = [], []          # tk: per-row TAKEOVER_COL outcome, parallel to rows
     for t in tickers:
         p_buy = price_source.price(t, buy_date)
         if p_buy is None or p_buy == 0 or (isinstance(p_buy, float) and np.isnan(p_buy)):
+            #  A RENAMED LINE the grid never priced under its old symbol (RDS-A, ATD-B.TO:
+            #  the vendor keys the whole history under the successor) -- follow it when the
+            #  continuity map says so and the successor prices both anchors (2026-12-16).
+            cont = icont.resolve(t, buy_date, eval_date, price_source, cmap) if cmap else None
+            if cont is not None and cont["kind"] == "continued":
+                r = cont["total_return"]
+                rows.append((t, cont["buy_px"], cont["eval_px"], cont["eval_px"], r, r, False,
+                             STATUS_OK, cont["note"]))
+                tk.append("")
+                continue
+            #  No grid buy leg, no successor: the daily series may still price BOTH legs (the
+            #  takeover rule takes the buy leg from the series itself).  The same order as
+            #  `yardstick.price_row`, so the harness and the yardstick cannot disagree.
+            row, outcome = _takeover_try(t, buy_date, eval_date, takeover)
+            if row is not None:
+                rows.append(row)
+                tk.append(outcome)
+                continue
+            #  A fall-through here is NOT counted: a name the grid never priced at the buy
+            #  anchor is not known to have STOPPED trading (most are venues the grid does not
+            #  cover), so it is not part of the takeover-basis fall-through count.
             rows.append((t, np.nan, np.nan, np.nan, np.nan, np.nan, False,
                          STATUS_NO_BUY, ""))
+            tk.append("")
             continue
         p_eval = price_source.price(t, eval_date)
         if p_eval is not None and not (isinstance(p_eval, float) and np.isnan(p_eval)):
             r = p_eval / p_buy - 1.0
             rows.append((t, p_buy, p_eval, p_eval, r, r, False, STATUS_OK, ""))
+            tk.append("")
             continue
         # eval leg missing -> is this a KNOWN listing-line discontinuity?
         cont = icont.resolve(t, buy_date, eval_date, price_source, cmap) if cmap else None
@@ -391,10 +515,27 @@ def compute_returns(tickers, buy_date, eval_date, price_source, continuity=None)
             r = cont["total_return"]
             rows.append((t, cont["buy_px"], cont["eval_px"], cont["eval_px"], r, r, False,
                          STATUS_OK, cont["note"]))
+            tk.append("")
             continue
         if cont is not None:
+            #  A mapped line whose successor cannot price both anchors (a failed name's OTC
+            #  successor that stopped printing, a called preferred) still STOPPED TRADING:
+            #  the takeover rule values it at its own last day before it is called
+            #  indeterminate (2026-12-16; same order as `yardstick.price_row`).
+            row, outcome = _takeover_try(t, buy_date, eval_date, takeover,
+                                         prefix=cont["note"] + "; ")
+            tk.append(outcome)
+            if row is not None:
+                rows.append(row)
+                continue
             rows.append((t, p_buy, np.nan, np.nan, np.nan, np.nan, True,
                          STATUS_INDETERMINATE, cont["note"]))
+            continue
+        # unexplained missing eval leg -> takeover rule if enabled (owner ruling 2026-12-16)
+        row, outcome = _takeover_try(t, buy_date, eval_date, takeover)
+        tk.append(outcome)
+        if row is not None:
+            rows.append(row)
             continue
         # unexplained missing eval leg -> terminal policy, UNCHANGED
         lb = price_source.last_before(t, eval_date)
@@ -402,7 +543,9 @@ def compute_returns(tickers, buy_date, eval_date, price_source, continuity=None)
         r_primary = terminal / p_buy - 1.0
         rows.append((t, p_buy, np.nan, terminal, r_primary, -1.0, True,
                      STATUS_TERMINAL, ""))
-    return pd.DataFrame(rows, columns=RETURNS_COLS)
+    out = pd.DataFrame(rows, columns=RETURNS_COLS)
+    out[TAKEOVER_COL] = tk
+    return out
 
 
 # --------------------------------------------------------------------------- #

@@ -154,7 +154,7 @@ class PitRankContext:
                 #  PIT universe includes delisted entities the profile-derived sector map
                 #  structurally cannot cover.
                 uni = sorted(dh.carve_general_universe(
-                    uni, self.merged["cdx_df"], tickers_df, lambda *a: None,
+                    uni, self.merged["cdx_df"], tickers_df, lambda *a: None, as_of=as_of,
                     coverage_scope=set(self.dmdic["cdx_df"]["source"].dropna().unique()),
                     #  register Q-93: replay evidence, per anchor, never the run's.
                     replay_label='tuner_%s' % as_of))

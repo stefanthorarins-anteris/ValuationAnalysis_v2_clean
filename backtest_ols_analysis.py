@@ -29,6 +29,18 @@ import postBoRank as pbr
 import gains
 from tqdm import tqdm
 
+
+def _slice_available(bm, cdx, D):
+    """(bm, cdx) as they stood at D under the PUBLICATION-date rule -- see
+    backtest_unified._slice_available / baseline_tools/stage2_pit.slice_available
+    (delta review D-5, 2026-12-19)."""
+    import os
+    bt_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "baseline_tools")
+    if bt_dir not in sys.path:
+        sys.path.append(bt_dir)          # appended: root modules keep precedence
+    import stage2_pit
+    return stage2_pit.slice_available(bm, cdx, D)
+
 def run_ols_analysis(loadfname=None, buy_year=2020, eval_years=3, topn=100, verbose=True):
     """
     Run OLS analysis to determine which postRank metrics predict returns.
@@ -87,9 +99,8 @@ def run_ols_analysis(loadfname=None, buy_year=2020, eval_years=3, topn=100, verb
         print(f"\nBuy date: {buy_date.date()}")
         print(f"Eval date: {eval_date.date()}")
     
-    # Filter data to ONLY what was available at buy date
-    bm_filtered = BoMetric_df[BoMetric_df['date'] <= buy_date].copy()
-    cdx_filtered = cdx_df[cdx_df['date'] <= buy_date].copy()
+    # Filter data to ONLY what was PUBLIC at buy date (filed, not merely period-started)
+    bm_filtered, cdx_filtered = _slice_available(BoMetric_df, cdx_df, buy_date)
     
     if bm_filtered.empty:
         print(f"ERROR: No data available before {buy_date}")

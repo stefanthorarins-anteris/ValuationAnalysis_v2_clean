@@ -53,6 +53,13 @@ def non_common_registry_symbols(registry):
     Same rule as live, not a wider one: a backtest that admits instruments the live run
     refuses is grading a different universe.  Silent and CSV-free (`log_csv=False`): this
     runs once per anchor and must not overwrite the live run's ExcludedShareClasses file.
+
+    THE REGISTRY'S `exchange` IS PASSED THROUGH (2026-12-16), because the live rule's fifth
+    letter test (`getData_gen` rule D) needs it.  Without it GAINM (Gladstone Investment
+    preferred), OXSQZ (an Oxford Square baby bond, name truncated to "... - 6") and FAGNX (a
+    Fidelity mutual-fund class) all passed: their names carry no instrument word, and rule C
+    never sees the four-letter common, which is live and so absent from the registry.  The
+    docstring above listed OXSQZ as closed on 2026-12-15; it was not, until this change.
     """
     if registry is None or 'symbol' not in getattr(registry, 'columns', []) or not len(registry):
         return {}
@@ -60,18 +67,11 @@ def non_common_registry_symbols(registry):
     df = pd.DataFrame({'symbol': registry['symbol'].astype(str).values,
                        'name': (registry['companyName'].fillna('').astype(str).values
                                 if 'companyName' in registry.columns else '')})
+    if 'exchange' in registry.columns:
+        df['exchangeShortName'] = registry['exchange'].fillna('').astype(str).values
     df = df.drop_duplicates('symbol').reset_index(drop=True)
-    kept = set(_gdg.filter_non_common_instruments(df, verbose=False, log_csv=False)['symbol'])
-    out = {}
-    for sym, name in zip(df['symbol'], df['name']):
-        if sym in kept:
-            continue
-        tag = _gdg._non_common_name_tag(name)
-        out[sym] = ('name:' + tag if tag
-                    else 'preferred-suffix'
-                    if _gdg._PREFERRED_SUFFIX_RE.search(_gdg._sym_base(sym))
-                    else 'symbol-extension')
-    return out
+    reason = _gdg.non_common_reasons(df)
+    return {s: r for s, r in zip(df['symbol'], reason) if r}
 
 
 def build_universe(live_symbols, registry=None, as_of=None, exchange_filter=None):

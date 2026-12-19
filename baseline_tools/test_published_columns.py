@@ -258,7 +258,14 @@ def _postrank_metric_readers():
       * derived   -- the file iterates or subsets postRank's columns programmatically.
     """
     import glob
-    metric_names = [m for m, w in _weights().items() if w != 0]
+    #  Weighted in ANY named weight set (2026-12-16), not only the deployed one: the switch
+    #  (scoringWeights.WEIGHT_SETS) can make the unusual-earnings candidate set live, and a
+    #  reader of a metric column must be reviewed whichever set is active.  This keeps
+    #  `CycleHeat` (negative in the deployed block-model set, 0 in the candidate) in the scan
+    #  and adds the two unusual-earnings metrics (0 deployed, negative in the candidate).
+    import scoringWeights as _sw
+    metric_names = [m for m in _sw.METRIC_KEYS
+                    if any(float(v[m]) != 0.0 for v in _sw.WEIGHT_SETS.values())]
     derived_pat = _DERIVED_PAT
     found = {}
     for path in glob.glob(os.path.join(_REPO, "*.py")) + \
@@ -461,7 +468,11 @@ def test_cycleheat_in_postRank_is_sign_inverted_against_the_metric():
     from scipy.stats import spearmanr
     import postBoRank as pbr
     assert "CycleHeat" in pbr.BOUNDED_DISCRETE_COLUMNS
-    W = _weights()
+    #  The block-model set (the DEPLOYED one), where CycleHeat carries its NEGATIVE weight (the
+    #  unusual-earnings CANDIDATE set zeroes it -- scoringWeights B.5c).  The mechanism is about any
+    #  negative weight; the two unusual-earnings metrics are covered in test_unusual_earnings.
+    import scoringWeights as _sw
+    W = _sw.weight_set(_sw.WEIGHT_SET_PRE_UE)
     assert W["CycleHeat"] < 0
     rng = np.random.default_rng(1)
     n = 80

@@ -98,6 +98,9 @@ STAGE2_INPUTS = {
     #  coverage table for the S block's new Tier-1 instrument.
     'interestCoverage':           ['operatingIncome', 'interestExpense'],
     'navPerShareGrowth':          ['bookValuePerShare'],
+    #  2026-12-16, for the same reason: the unusual-earnings pair's raw legs.
+    'earningsVsHistory':          ['netIncome', 'date'],
+    'nonOperatingShare':          ['incomeBeforeTax', 'operatingIncome', 'date'],
     'DcfToPrice':                 ['LIVE_DCF_ENDPOINT'],
     'BoScore':                    ['STAGE1_SCORE'],
     'priceGrowth':                ['price'],

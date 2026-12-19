@@ -310,7 +310,9 @@ def main():
 
     bar = "=" * 100
     resdic = pd.read_pickle(args.resdic)
-    raw = resdic["postScoreMetric_raw"].copy()
+    #  The scoring view: blanked unusual-earnings cells refilled (delta review D-2).
+    raw = pbr.ue_scoring_frame(resdic["postScoreMetric_raw"].copy(),
+                               resdic.get("postScoreMetric_reasons"))
     cdxtop = resdic["cdx_dftop100"]
     tdf = resdic.get("Tickers_df")
     names = (dict(zip(tdf["symbol"], tdf["name"]))

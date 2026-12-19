@@ -183,6 +183,12 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
     # side-channel.  Because postBoScoreRanking runs once per pool (general + each cohort
     # via postBo), this single line yields raw metrics for every pool automatically.
     postScoreMetric_raw = stamp_metric_basis(postScoreMetric_df.copy(), BASIS_RAW)
+    #  ABSENCE NEVER RENDERS AS A PRESENT VALUE (delta review D-2).  The scoring frame carries
+    #  the unusual-earnings fills; the PUBLISHED raw snapshot does not -- those cells go blank
+    #  and the reason travels beside them (`postScoreMetric_reasons`).  The scoring frame is
+    #  not touched, so every score is what it was.
+    postScoreMetric_raw, postScoreMetric_reasons = ue_publish_raw(postScoreMetric_raw,
+                                                                  _nan_reasons)
 
     # weight_series is passed so the outlier guard can EXEMPT zero-weight metrics: a
     # w=0 diagnostic column must not clamp (and, pre-fix, must not eject) a name that
@@ -460,6 +466,9 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
                #  to join on a column the report did not have.
                'share_cap_report': _cap_report,
                'postScoreMetric_raw': postScoreMetric_raw,
+               #  {source, <col>_reason} for the unusual-earnings pair (delta review D-2): why a
+               #  blank raw cell is blank ('' = measured).
+               'postScoreMetric_reasons': postScoreMetric_reasons,
                'psmdf_normalized': psmdf_normalized, 'BoAggCorr': BoAggCorr, 'outlierlist': outlierlist,
                'postRank_predupe': postRank_predupe, 'issuer_dupes_dropped': issuer_dupes_dropped,
                #  [(dropped, kept_instead)] from the confirmed parent/subsidiary pairs.
@@ -782,6 +791,29 @@ def _compute_ticker_metrics(ticker, tempcdx, dcf, bstop, nq, tempcntr,
     # decides the baseline. It was the only metric in this block taking neither nq nor
     # rpy (fix 2026-07-30); see stage2_metrics.CYCLEHEAT_BASE_NQ.
     setv('CycleHeat', sm.cycleheat(tempcdx, rpy=rpy))
+    # THE UNUSUAL-EARNINGS PAIR (2026-12-16).  One-year SUMS by calendar span, so neither takes
+    # `nq` or `rpy` (registry: WINDOW_ANNUAL_BLOCKS).  Scored on the fixed one-sided ruler
+    # (FIXED_ONE_SIDED_RULER), not the pool z.  An unmeasurable value is FILLED at scoring
+    # (stage2_metrics.ue_metric_for_scoring), published blank, and the reason is recorded per name here, the same way EPStoEPSmean's is.
+    #
+    #  GUARDED (2026-12-19).  Both are UNWEIGHTED in the deployed set, so an exception in either
+    #  must not cost Stage 2 on an unattended eight-hour run: the name gets NaN for that metric
+    #  and the run log gets one loud line.  No input is known to raise (well-formed cdx); this is
+    #  insurance, and the line makes any trip visible rather than silent.
+    #  RAW vs SCORED (delta review D-2): `ue_metric_for_scoring` returns the scoring value (the
+    #  fill when unmeasurable -- what this frame always carried) and the reason; the reason is
+    #  recorded so the PUBLISHED raw snapshot can be blanked and labelled (`ue_publish_raw`).
+    for _ue_col in sm.UE_SCORING_FILL_COLUMNS:
+        try:
+            _ue_v, _ue_raw, _ue_why = sm.ue_metric_for_scoring(_ue_col, tempcdx)
+        except Exception as _e:
+            _ue_v, _ue_why = np.nan, 'exception: %s' % type(_e).__name__
+            gdg.bar_print('!!! [stage2] %s RAISED for %s (%s: %s) -- NaN for this name, run '
+                          'continues' % (_ue_col, ticker, type(_e).__name__, _e))
+        setv(_ue_col, _ue_v)
+        if nan_reasons is not None:
+            nan_reasons[(ticker, _ue_col)] = _ue_why or (sm.EVH_REASON_COMPUTED
+                                                       if _ue_col == 'earningsVsHistory' else '')
 
     # DcfToPrice needs the live DCF frame; diagnostic-log missing columns for the
     # first ticker (matches the historical behaviour).
@@ -1472,6 +1504,84 @@ def squash(z, k=SQUASH_K):
     return pd.Series(out, index=zz.index, dtype='float64')
 
 
+#  =========================================================================== #
+#  THE FIXED ONE-SIDED RULER -- the ONE exemption from the pool-centred z      #
+#  (2026-12-16; projects/investment-filter/reports/unusual-earnings-2026-12-16) #
+#  =========================================================================== #
+#  {column: (x0, s)}.  A column listed here is NOT placed on the robust pool ruler below.  It is
+#  scored instead as
+#
+#        zeta = squash( max(x - x0, 0) / s )          NaN -> 0
+#
+#  with x0 and s FIXED CONSTANTS taken from the whole screened universe (derivation at
+#  stage2_metrics.EVH_RULER_X0), and its weight carries the sign (negative), so the contribution
+#  is  -|w| * zeta <= 0  for every name.
+#
+#  WHY THESE COLUMNS CANNOT TAKE THE POOL RULER.  The pool ruler centres on the median of the
+#  top-100, and the top-100 was SELECTED by Stage 1 for strong earnings.  For a metric asking
+#  "are this year's earnings unusually high", that centre is itself hot: a name as hot as the
+#  typical pick scores exactly zero, and a name with ordinary earnings scores BELOW the centre and
+#  collects a BONUS for it.  Measured on the diagnostic: the top-100 median of earningsVsHistory
+#  ran 0.68-1.71 by anchor against a screened-universe median of 0.46.  A fixed centre from the
+#  universe removes both defects; one-sidedness removes the bonus outright -- below-normal
+#  earnings are not evidence of a good pick and are not rewarded.
+#
+#  WHAT IT DELIBERATELY DOES NOT DO.
+#    * It does not re-estimate x0/s per pool or per anchor: the ruler must not drift with the
+#      earnings cycle it exists to detect.
+#    * It does not join the all-NaN row-drop test (a filled earningsVsHistory is never NaN, so
+#      counting it would keep rows the pre-change scorer dropped).
+#    * It is not audited by `assert_no_collapsed_distinctions`: every value at or below x0 maps
+#      to 0 BY DESIGN, which is exactly a collapse of distinct inputs.
+#    * It is not in NORM_DIAGNOSTICS / the k-property reach: the k property asks whether one
+#      column can carry a MEDIAN name INTO the shortlist, and a column that only subtracts
+#      cannot.  It gets its own one-line diagnostic instead.
+#
+#  ONE FUNCTION, BOTH SCORERS.  It runs inside `normalizeAndDropNA`, which the live scorer
+#  (postBoScoreRanking), the backtest scorer (stage2_pit.reproduce_pit_top / stage2_top) and the
+#  tuner's fast path (tune_run) all call, so the live and backtest results cannot drift apart.
+FIXED_ONE_SIDED_RULER = {
+    'earningsVsHistory': (sm.EVH_RULER_X0, sm.EVH_RULER_S),
+    'nonOperatingShare': (sm.NONOP_RULER_X0, sm.NONOP_RULER_S),
+}
+
+
+def fixed_one_sided_ruler(x, x0, s, k=SQUASH_K):
+    """zeta = squash(max(x - x0, 0) / s, k), NaN and +-inf -> 0.  Returns a float Series.
+
+    0 at or below x0 for every name (no reward for below-normal readings); strictly increasing
+    above x0; bounded above by k.  `x` may be any array-like; the index is kept for a Series.
+    """
+    if not (np.isfinite(s) and s > 0):
+        raise ValueError('fixed_one_sided_ruler: s must be finite and > 0, got %r' % (s,))
+    v = x if isinstance(x, pd.Series) else pd.Series(x)
+    v = pd.to_numeric(v, errors='coerce').replace([np.inf, -np.inf], np.nan)
+    z = ((v - float(x0)) / float(s)).clip(lower=0.0)
+    return squash(z, k).fillna(0.0)
+
+
+def _apply_fixed_rulers(tempnum, squash_k, pool_label=None):
+    """Score the FIXED_ONE_SIDED_RULER columns of `tempnum`; returns ({col: Series}, rest).
+
+    `rest` is `tempnum` without those columns, for the robust ruler.  Emits one line per
+    fixed column: x0, s, how many names were charged (zeta > 0), and max zeta.
+    """
+    fixed_cols = [c for c in tempnum.columns if c in FIXED_ONE_SIDED_RULER]
+    out = {}
+    for col in fixed_cols:
+        x0, s = FIXED_ONE_SIDED_RULER[col]
+        out[col] = fixed_one_sided_ruler(tempnum[col], x0, s, squash_k)
+        try:
+            print("normalizeAndDropNA[fixed one-sided]: pool=%s  %-20s x0=%.4f s=%.4f  "
+                  "charged %d of %d (n_obs %d)  max zeta %.3f"
+                  % (pool_label or 'general', col, x0, s, int((out[col] > 0).sum()),
+                     len(out[col]), int(tempnum[col].notna().sum()),
+                     float(out[col].max()) if len(out[col]) else 0.0), flush=True)
+        except Exception:                               # a print must never cost a run
+            pass
+    return out, tempnum.drop(columns=fixed_cols)
+
+
 def normalizeAndDropNA(df, weight_series=None, huber_c=HUBER_C, squash_k=SQUASH_K,
                        method=None, rank_bounded=True, pool_label=None):
     """ROBUSTLY normalise every metric column of one pool; drop a row only when EVERY
@@ -1587,8 +1697,11 @@ def normalizeAndDropNA(df, weight_series=None, huber_c=HUBER_C, squash_k=SQUASH_
 
     # Drop rows only if ALL metric columns are NaN (completely invalid rows)
     # This is less aggressive than dropping rows with ANY NaN, preserving more data
-    nan_counts = df_clean[metric_cols].isna().sum(axis=1)
-    dropmask = nan_counts < len(metric_cols)  # Keep rows with at least one valid metric
+    #  The FIXED_ONE_SIDED_RULER columns do not vote here (see that table): a short-history
+    #  `earningsVsHistory` is filled at scoring, and must not rescue an otherwise empty row.
+    _drop_cols = [c for c in metric_cols if c not in FIXED_ONE_SIDED_RULER] or metric_cols
+    nan_counts = df_clean[_drop_cols].isna().sum(axis=1)
+    dropmask = nan_counts < len(_drop_cols)  # Keep rows with at least one valid metric
     outlierlist = list(df_clean['source'][~dropmask].copy())
     dfnona = df_clean[dropmask].copy()
 
@@ -1604,6 +1717,10 @@ def normalizeAndDropNA(df, weight_series=None, huber_c=HUBER_C, squash_k=SQUASH_
     if method not in (NORM_ZSCORE, NORM_RANK):
         raise ValueError("normalizeAndDropNA: method must be %r or %r, got %r"
                          % (NORM_ZSCORE, NORM_RANK, method))
+
+    #  THE ONE EXEMPTION (FIXED_ONE_SIDED_RULER): scored on fixed constants, BEFORE either path,
+    #  and written back after it -- so neither the robust ruler nor the rank map ever sees them.
+    _fixed_out, tempnum = _apply_fixed_rulers(tempnum, squash_k, pool_label)
 
     if method == NORM_RANK:
         # --- RANK -> INVERSE-NORMAL ---------------------------------------------------
@@ -1631,6 +1748,8 @@ def normalizeAndDropNA(df, weight_series=None, huber_c=HUBER_C, squash_k=SQUASH_
                       ("; LEFT RAW (rank_bounded=False): %s" % skipped) if skipped else ""),
               flush=True)
         dfnona[temp_normpsmdf.columns] = temp_normpsmdf
+        for _col, _vals in _fixed_out.items():
+            dfnona[_col] = _vals.to_numpy()
         return dfnona.copy(), outlierlist
 
     # --- THE ROBUST RULER: median centre + Huber scale on the SAME subset, then squash ---
@@ -1687,6 +1806,8 @@ def normalizeAndDropNA(df, weight_series=None, huber_c=HUBER_C, squash_k=SQUASH_
     _safe_diagnose(assert_no_collapsed_distinctions, raw_num, tempnum, pool_label, squash_k)
 
     dfnona[temp_normpsmdf.columns] = temp_normpsmdf
+    for _col, _vals in _fixed_out.items():
+        dfnona[_col] = _vals.to_numpy()
     dfnonanorm = dfnona.copy()
 
     return dfnonanorm, outlierlist
@@ -2143,7 +2264,13 @@ def imputation_ladder(name_df, penalty_book=None, pool_label=None, verbose=True)
                   'NOT a finding that no name is heavily imputed; the measurement is absent.'
                   % (pool_label or 'general'), flush=True)
         return excluded, n_charged
-    share = pd.to_numeric(name_df['imputed_weight_share'], errors='coerce')
+    #  CHARGED, not displayed (delta review D-2).  `imputed_weight_share` now also counts the
+    #  fixed-ruler columns' fills (shown to the reader); those are already priced at scoring
+    #  (`stage2_metrics.scoring_fill`), so the ladder charges `charged_weight_share`, which
+    #  excludes them.  A frame without it (older producer) charges as before.
+    share = pd.to_numeric(name_df['charged_weight_share' if 'charged_weight_share'
+                                  in name_df.columns else 'imputed_weight_share'],
+                          errors='coerce')
     #  THE ADVERSE-ABSENCE UPLIFT (CEO, 2026-09-01).  Absent on a frame produced before that
     #  ruling, and the fallback is an explicit all-zero series rather than a `.get` sprinkled
     #  through the loop: a missing column means "this pool was measured without the adverse
@@ -2256,6 +2383,67 @@ ADVERSE_ABSENCE_REASONS = {
 }
 
 
+def ue_publish_raw(raw_df, nan_reasons):
+    """(raw_df with unmeasurable unusual-earnings cells BLANKED, reasons frame).
+
+    The Stage-2 loops write the SCORING value into the frame -- for an unmeasurable
+    earningsVsHistory / nonOperatingShare that is the fill (2.341, 1.1537, 0.0131), because the
+    scorer must charge it.  The raw snapshot is what gets PUBLISHED (CSV, deck, review
+    reference), and a fill there reads exactly like a measured number (delta review D-2).  So
+    every cell whose recorded reason is not '' (computed) is set to NaN here, and the reason
+    is returned per name as `<col>_reason`.  In place on `raw_df` (a copy already), so its
+    basis stamp survives.  Without reasons (a caller that threads none) nothing is blanked and
+    the reasons frame says 'not recorded'.
+    """
+    cols = [c for c in sm.UE_SCORING_FILL_COLUMNS if c in getattr(raw_df, 'columns', [])]
+    if raw_df is None or 'source' not in raw_df.columns:
+        return raw_df, None
+    rs = pd.DataFrame({'source': raw_df['source'].values})
+    for c in cols:
+        why = [(nan_reasons or {}).get((s, c)) for s in raw_df['source'].values]
+        rs[c + '_reason'] = [('not recorded' if w is None else w) for w in why]
+        blank = np.array([bool(w) and w != 'not recorded' for w in rs[c + '_reason']])
+        if blank.any():
+            raw_df.loc[blank, c] = np.nan
+    return raw_df, rs
+
+
+def _priced_at_scoring(source, col, nan_reasons):
+    """True iff this blank (source, col) cell was already PRICED by `stage2_metrics.scoring_fill`
+    -- a fixed-ruler column whose recorded reason is one the fill covers.  Such a cell is shown
+    as imputed but not charged again by the ladder (delta review D-2).  Anything else -- no
+    reason recorded, an exception, an ordinary column -- is charged exactly as before."""
+    if col not in sm.UE_SCORING_FILL_COLUMNS or not nan_reasons:
+        return False
+    why = nan_reasons.get((source, col))
+    if not why:
+        return False
+    return sm.fill_for_reason(col, why)[1] is not None
+
+
+def ue_scoring_frame(raw_df, reasons_df):
+    """The SCORING view of a published raw frame: the blanked unusual-earnings cells refilled
+    from their reasons (`stage2_metrics.scoring_fill`).  For a tool that REPLAYS Stage 2 from
+    `postScoreMetric_raw` (verify_weight_single_source, loo_weight_influence): without it a
+    blank cell would score 0 on the one-sided ruler -- the best score -- where the run charged
+    the fill.  A frame without reasons (older pickle) is returned as is, and says so."""
+    if raw_df is None or reasons_df is None or 'source' not in getattr(reasons_df, 'columns', []):
+        if raw_df is not None and any(c in raw_df.columns for c in sm.UE_SCORING_FILL_COLUMNS):
+            print('NOTE: ue_scoring_frame -- no postScoreMetric_reasons; unusual-earnings cells '
+                  'are replayed as published (a blank scores 0 on the fixed ruler)', flush=True)
+        return raw_df
+    out = raw_df.copy()
+    m = reasons_df.drop_duplicates('source').set_index('source')
+    for c in sm.UE_SCORING_FILL_COLUMNS:
+        rc_ = c + '_reason'
+        if c not in out.columns or rc_ not in m.columns:
+            continue
+        why = out['source'].map(m[rc_]).fillna('')
+        out[c] = [sm.fill_for_reason(c, w)[0] if (v != v) else v
+                  for v, w in zip(pd.to_numeric(out[c], errors='coerce'), why)]
+    return out
+
+
 def _absence_is_adverse(source, col, nan_reasons):
     """May the multiplier charge this (name, column) fill?  Default TRUE, deliberately.
 
@@ -2359,7 +2547,10 @@ def missing_data_fill_report(raw_df, norm_df, weight_series, pool='general',
         if not wcols:
             return None, None
         rows = []
-        for c in wcols:
+        #  The fixed-ruler columns are not z=0 imputations (their absence is priced at scoring,
+        #  `stage2_metrics.scoring_fill`), so the per-column fill CALIBRATION below -- which asks
+        #  where z=0 sits -- does not describe them and skips them (delta review D-2).
+        for c in [c for c in wcols if c not in FIXED_ONE_SIDED_RULER]:
             w = float(wser[c])
             #  POSITIONAL, via `.to_numpy()`: see the docstring.  An index-based join here is
             #  what suppressed this whole report for the general pool.
@@ -2400,6 +2591,15 @@ def missing_data_fill_report(raw_df, norm_df, weight_series, pool='general',
                 for i in range(len(raw_df))],
             'imputed_cols': [', '.join(c for c in wcols if imp.iloc[i][c])
                              for i in range(len(raw_df))],
+            #  The share the LADDER charges: imputed weight EXCLUDING the fixed-ruler columns,
+            #  whose fill is already a charge at scoring (delta review D-2) -- no double charge.
+            #  `imputed_weight_share` above keeps them, so the reader sees the whole fill.
+            'charged_weight_share': [
+                round(sum(abs(float(wser[c])) for c in wcols
+                          if imp.iloc[i][c]
+                          and not _priced_at_scoring(raw_df['source'].values[i], c, nan_reasons))
+                      / sum(abs(float(wser[k])) for k in wcols), 4)
+                for i in range(len(raw_df))],
             #  --- ADVERSE ABSENCE (CEO, 2026-09-01) --------------------------------------
             #  COMPUTED HERE AND NOT IN THE LADDER, and the reason is a denominator.  Both of
             #  these are shares of `sum|w|` over THIS pool's weighted columns, which is the

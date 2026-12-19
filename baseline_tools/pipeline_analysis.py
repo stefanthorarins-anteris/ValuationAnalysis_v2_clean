@@ -1017,8 +1017,61 @@ def _audit_price_scale_pit_stage(merged, per_anchor, live_audit, survivorship_cl
     return out
 
 
+def real_price_source(prices_csv=None, supp_csv=None, configdic=None, log=print, **kw):
+    """THE way to build a real-grid backtest PriceSource (round-2 check R2-2).
+
+    `returns_core.PriceSource` + the takeover rule (`_attach_takeover`: ON by default,
+    `configdic['takeover'] = 0` switches it off), with the state printed.  A bare PriceSource
+    never emits `last_day`, so bought-out picks silently drop out of whatever it measures --
+    the F3-1 bias.  The pipeline, decile_test / refit / confound_controls / attribution_arms,
+    tune_run, skill_baseline and scoring_compare all build here;
+    `test_takeover_value.test_NO_backtest_module_builds_a_bare_PriceSource` fails on any other
+    construction outside its named exemptions.  The resolver reads the SAME grid files.
+    """
+    import returns_core as rc
+    prices_csv = prices_csv or _PRICES_CSV
+    ps = rc.PriceSource(prices_csv, supp_csv=supp_csv, **kw)
+    supp = [supp_csv] if isinstance(supp_csv, str) else list(supp_csv or [])
+    _attach_takeover(ps, configdic, log, grid=[prices_csv] + supp)
+    log("[price-source] takeover basis: %s" % rc.takeover_state(ps))
+    return ps
+
+
+def _attach_takeover(ps, configdic, log, grid=None):
+    """TAKEOVER RULE ON BY DEFAULT (owner ruling 2026-12-16; `takeover_value`).  A pick that
+    stopped trading inside the window is valued at its last trading day (dividends added where
+    the vendor never adjusted the series) and the proceeds carried in URTH to the window end,
+    instead of being marked terminal and dropped.  Reads only the daily cache
+    (price_data/daily_history, price_data/dividends); a name not in it falls through to the
+    unchanged terminal policy.  `configdic['takeover'] = 0` switches it off."""
+    #  THE STATE IS RECORDED ON THE SOURCE, not only logged (review F3-2): it is stamped into
+    #  every anchor's measurement basis (`depth_horizon_grid.stamp_takeover`), so a run on a
+    #  machine without the daily cache is tagged takeover=UNAVAILABLE and cannot be read as
+    #  comparable with a takeover=ON run.
+    if str((configdic or {}).get("takeover", 1)) in ("0", "False", "false"):
+        ps.takeover_state = "OFF"
+        log("[price-source] takeover rule OFF (configdic['takeover']=0)")
+        return ps
+    try:
+        import takeover_value as tv
+        _dead, reg = _resolve_delisted_dir(configdic or {})
+        ps.takeover = tv.make_resolver([p for p in (grid or (_PRICES_CSV, _PRICES_2025_CSV))
+                                        if p and os.path.exists(p)], reg)
+        ps.takeover_state = "ON"
+        log("[price-source] takeover rule ON: last-day value + URTH carry for picks that "
+            "stopped trading (daily cache %s)" % tv.CACHE_DIR)
+    except Exception as e:
+        ps.takeover = None
+        ps.takeover_state = "UNAVAILABLE"
+        log("!!! [price-source] takeover rule UNAVAILABLE (%s: %s) -- stopped-trading picks "
+            "fall back to the terminal policy and are DROPPED from measured counts"
+            % (type(e).__name__, e))
+    return ps
+
+
 def _build_price_source(log, configdic=None):
-    """The outcome-variable price source for the whole analysis suite.
+    """The outcome-variable price source for the whole analysis suite.  Every route leaves
+    with the takeover rule attached (`_attach_takeover`, on by default since 2026-12-16).
 
     'real' IS AND REMAINS THE DEFAULT.  `configdic['price_route']` selects another route
     explicitly -- 'real+derived' is the gap-fill (real wherever real has a price, the
@@ -1052,7 +1105,8 @@ def _build_price_source(log, configdic=None):
     #  among the graded picks at either clean 36-month anchor, in either exchange scope.
     fill_holes = str(configdic.get("fill_interior_holes", 0)) in ("1", "True", "true")
     if route == "real" and not fill_holes:
-        ps = rc.PriceSource(_PRICES_CSV, supp_csv=supp)
+        #  takeover rule, on by default (2026-12-16) -- the one builder (round-2 R2-2)
+        ps = real_price_source(_PRICES_CSV, supp_csv=supp, configdic=configdic, log=log)
         log(f"[price-source] route=real  PriceSource built from "
             f"{os.path.basename(_PRICES_CSV)}"
             + (f" + {os.path.basename(_PRICES_2025_CSV)}" if supp else " (no 2025 supp)"))
@@ -1074,7 +1128,7 @@ def _build_price_source(log, configdic=None):
         log(f"[price-source] route={route} UNAVAILABLE ({type(e).__name__}: {e}) -- "
             f"FALLING BACK to route=real.  Every number below is on the real grid, and the "
             f"price-grid audit banner above named {route!r} -- THIS line is the correct one.")
-        return rc.PriceSource(_PRICES_CSV, supp_csv=supp)
+        return real_price_source(_PRICES_CSV, supp_csv=supp, configdic=configdic, log=log)
     log(f"[price-source] route={route}  fill_interior_holes={fill_holes}  (real grid "
         f"{os.path.basename(_PRICES_CSV)} + panel {os.path.basename(str(panel))})")
     inner = getattr(ps, "real", None)
@@ -1090,7 +1144,7 @@ def _build_price_source(log, configdic=None):
         if k in ("route", "n_tickers_gapfilled", "n_tickers_real_priceable",
                  "n_tickers_derived_priceable", "leg_selection", "bias_measurability"):
             log(f"[price-source]   {k} = {v}")
-    return ps
+    return _attach_takeover(ps, configdic, log)
 
 
 # --------------------------------------------------------------------------- #
@@ -1267,6 +1321,7 @@ def beat_rate_vs_urth(per_anchor, price_source, log, depths=(10, 20),
     import depth_horizon_grid as dhg
     import target_clauses as _tc
 
+    dhg.stamp_takeover(per_anchor, price_source, log=log)     # takeover state -> basis
     print("\n" + "#" * 72)
     _print_basis_banner(per_anchor)
     print("# BEAT-RATE vs URTH  --  DEPLOYED FILTER (issuer-deduped, carve-ON top-20)")
@@ -1301,8 +1356,14 @@ def beat_rate_vs_urth(per_anchor, price_source, log, depths=(10, 20),
             top = deployed[:N]
             rdf = rc.compute_returns(top, buy, ev, price_source)
             br, n = rc.beat_rate(rdf, bench, threshold=threshold, missing="fail")
+            _tk = rc.takeover_counts(rdf)
+            if N == max(depths):
+                print(dhg.takeover_fallthrough_line(wid, rdf, "deployed top-%d" % N),
+                      flush=True)
             rows.append({"window": f"{buy}->{ev}", "depth_N": N,
-                         "beat_rate": br, "n": n, "bench_ret": bench})
+                         "beat_rate": br, "n": n, "bench_ret": bench,
+                         "n_takeover_valued": _tk["n_valued"],
+                         "n_takeover_uncached": _tk["n_uncached"]})
             if N == _tc.CHARTERED_DEPTH:
                 #  `n_selected` is len(top), NOT the nominal depth: if the anchor shipped 17
                 #  names, counting 20 would invent three phantom unpriced picks and understate
@@ -1317,12 +1378,15 @@ def beat_rate_vs_urth(per_anchor, price_source, log, depths=(10, 20),
                     pooled_flags[N].append(False)  # missing='fail'
                 else:
                     pooled_flags[N].append((r["total_return"] - bench) >= threshold)
-    hdr = f"  {'window':22} {'N':>4} {'beat_rate':>10} {'n':>5} {'bench':>9}"
+    hdr = (f"  {'window':22} {'N':>4} {'beat_rate':>10} {'n':>5} {'bench':>9} "
+           f"{'tk_valued':>9} {'tk_UNCACHED':>11}")
     print(hdr)
     for r in rows:
         brs = f"{r['beat_rate']*100:.1f}%" if r["beat_rate"] == r["beat_rate"] else "n/a"
         bes = f"{r['bench_ret']*100:.1f}%" if r["bench_ret"] == r["bench_ret"] else "n/a"
-        print(f"  {r['window']:22} {r['depth_N']:>4} {brs:>10} {r['n']:>5} {bes:>9}")
+        unc = r.get("n_takeover_uncached", 0)
+        print(f"  {r['window']:22} {r['depth_N']:>4} {brs:>10} {r['n']:>5} {bes:>9} "
+              f"{r.get('n_takeover_valued', 0):>9} {unc:>11}" + ("  !!!" if unc else ""))
     print("  --- POOLED across clean windows ---")
     pooled = {}
     for N in depths:
@@ -1648,6 +1712,7 @@ def _per_band_beat_rate(per_anchor, price_source, merged, horizon_m, threshold):
     import returns_core as rc
     import depth_horizon_grid as dhg
     import carveOut as co
+    import stage2_pit as s2
 
     merged_cdx = merged.get("cdx_df") if isinstance(merged, dict) else None
     _tdf = merged.get("Tickers_df") if isinstance(merged, dict) else None
@@ -1800,7 +1865,10 @@ def _per_band_beat_rate(per_anchor, price_source, merged, horizon_m, threshold):
             deduped, _drp = co.dedup_ranked(ranking, merged_cdx, band_names)
         else:
             deduped = list(ranking)
-        pit_mcu = (co.marketcap_usd_by_source(merged_cdx, as_of=buy, fx=fx_pit)
+        #  Market cap as PUBLISHED by buy (stage2_pit.slice_available), not merely
+        #  period-started by it.
+        pit_mcu = (co.marketcap_usd_by_source(s2.slice_available(None, merged_cdx, buy)[1],
+                                              fx=fx_pit)
                    if merged_cdx is not None else {})
         band_seq = {lab: [] for lab, *_ in co.MCAP_BANDS}
         for s in deduped:

@@ -97,6 +97,9 @@ def test_cycleheat_is_FULLY_frozen_sign_and_magnitude():
     cluster, so the multiplier scaled its magnitude while the label said otherwise.  It must
     now be outside every cluster and byte-identical on every grid point."""
     prior = refit.prior_weights()
+    #  STRICTLY NEGATIVE.  The deployed set is the block-model set (WEIGHT_SET_PRE_UE, pinned by
+    #  test_scoring_weights_single_source), whose CycleHeat is negative; only the unusual-
+    #  earnings CANDIDATE set zeroes it, and it is not deployed.
     assert prior["CycleHeat"] < 0
     assert not any("CycleHeat" in members for members in refit.CLUSTERS.values()), \
         "CycleHeat is inside a fitted cluster -- its magnitude would be scaled"
