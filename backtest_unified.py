@@ -54,29 +54,22 @@ def _slice_available(bm, cdx, D):
 
 def _get_price_from_cdx(cdx_df, symbol, target_date):
     """
-    Get price for a symbol nearest to target_date from cdx_df.
-    Uses quarterly data - finds the nearest quarter on or before target_date.
+    Price for a symbol at target_date from cdx_df: the newest quarterly row ON OR BEFORE
+    target_date.  NaN when there is none (callers skip the name).
+
+    2026-12-19: the old fallback to the first row AFTER target_date is removed.  On the buy
+    leg it bought at a price nobody could have paid on the buy date (a look-ahead), and it let
+    a name that had not yet listed into the backtest.
     """
-    df = cdx_df[cdx_df['source'] == symbol].copy()
+    df = cdx_df[cdx_df['source'] == symbol]
     if df.empty:
         return np.nan
-    
-    df = df.sort_values('date')
-    
-    # Find nearest date on or before target
-    earlier = df[df['date'] <= target_date]
-    if not earlier.empty:
-        price = earlier.iloc[-1]['price']
-        if price is not None and price > 0:
-            return float(price)
-    
-    # Fallback: earliest after target
-    later = df[df['date'] > target_date]
-    if not later.empty:
-        price = later.iloc[0]['price']
-        if price is not None and price > 0:
-            return float(price)
-    
+    earlier = df[df['date'] <= target_date].sort_values('date')
+    if earlier.empty:
+        return np.nan
+    price = earlier.iloc[-1]['price']
+    if price is not None and not pd.isna(price) and price > 0:
+        return float(price)
     return np.nan
 
 

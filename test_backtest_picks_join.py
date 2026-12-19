@@ -127,3 +127,34 @@ def test_run_all_PASSES_THE_STAMP_so_the_join_is_never_a_filename_sort():
     src = inspect.getsource(bt.run_all)
     assert 'panel_stamp=_panel_stamp' in src
     assert "'universe_fingerprint': dmdic.get('universe_fingerprint')" in src
+
+
+# --------------------------------------------------------------------------- #
+#  2026-12-19: the price leg never looks FORWARD of the date it is asked for.  #
+# --------------------------------------------------------------------------- #
+def _price_frame():
+    return pd.DataFrame({
+        'source': ['AAA', 'AAA', 'BBB'],
+        'date': pd.to_datetime(['2020-09-30', '2021-03-31', '2021-03-31']),
+        'price': [10.0, 20.0, 5.0],
+    })
+
+
+def test_price_is_the_newest_row_ON_OR_BEFORE_the_date():
+    import backtest_unified as bt
+    assert bt._get_price_from_cdx(_price_frame(), 'AAA', pd.Timestamp('2020-12-31')) == 10.0
+    assert bt._get_price_from_cdx(_price_frame(), 'AAA', pd.Timestamp('2021-03-31')) == 20.0
+
+
+def test_a_name_with_NO_price_by_the_date_is_unpriced_not_bought_at_a_LATER_price():
+    import backtest_unified as bt
+    #  BBB first prices three months after the buy date: the old code returned 5.0.
+    assert pd.isna(bt._get_price_from_cdx(_price_frame(), 'BBB', pd.Timestamp('2020-12-31')))
+    assert pd.isna(bt._get_price_from_cdx(_price_frame(), 'ZZZ', pd.Timestamp('2020-12-31')))
+
+
+def test_a_bad_newest_price_is_unpriced_and_does_not_fall_forward():
+    import backtest_unified as bt
+    df = _price_frame()
+    df.loc[0, 'price'] = float('nan')
+    assert pd.isna(bt._get_price_from_cdx(df, 'AAA', pd.Timestamp('2020-12-31')))
