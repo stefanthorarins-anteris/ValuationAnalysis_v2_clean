@@ -523,6 +523,8 @@ DEPLOYED = _apply_transfer(DEPLOYED, THESIS_TRANSFER)
 # and this set is a named, selectable candidate (`weight_set(WEIGHT_SET_UE)` /
 # `rank_all_anchors(..., weights=WEIGHT_SET_UE)`).  The two metrics are still COMPUTED and
 # PUBLISHED in every run at weight 0.
+# (SUPERSEDED 2026-12-20: the DEPLOYED set is now `unusual_earnings_slight`, defined below --
+# A -0.05, C -0.035, CycleHeat 0, EPStoEPSmean KEPT.  This 12-16 set stays a named candidate.)
 #
 # HOW, AND WHY NOT THROUGH THE BLOCK MODEL.  The same reasoning as the thesis transfer (B.5b):
 #   * a block-model edit (re-assigning N, or moving W_N) reaches the five COHORT vectors through
@@ -540,9 +542,9 @@ DEPLOYED = _apply_transfer(DEPLOYED, THESIS_TRANSFER)
 # declared residue EXACTLY, so a stray edit still halts the import.  If the owner wants the
 # residue spent, the lever is UE_REPLACEMENT, not a renormalisation.
 #
-# SWITCHABLE.  `WEIGHT_SETS` holds both vectors under names; `ACTIVE_WEIGHT_SET` picks which one
-# is DEPLOYED (what getPostDict, the live run and every default backtest read) -- today the
-# block-model set.  To score the candidate without editing this file, pass it to the backtest:
+# SWITCHABLE.  `WEIGHT_SETS` holds the vectors under names; `ACTIVE_WEIGHT_SET` picks which one
+# is DEPLOYED (what getPostDict, the live run and every default backtest read) -- since
+# 2026-12-20 the slight-penalty set below.  To score another set without editing this file:
 #   depth_horizon_grid.rank_all_anchors(..., weights=WEIGHT_SET_UE) -> weight_override.
 UE_REPLACEMENT = {
     'CycleHeat':          0.0,
@@ -570,16 +572,51 @@ def _apply_replacement(vector, replacement):
     return out
 
 
+#  --- THE SLIGHT PENALTY -- THE DEPLOYED SET FROM 2026-12-20 (owner ruling) -------------------
+#  Stefán, 2026-12-20, on the two unusual-earnings metrics: earningsVsHistory -- *"this should be
+#  a negative. We don't want to overdo it, but it should be slightly punished."*;
+#  nonOperatingShare -- *"aren't we punishing this already? We should."*  He chose the size:
+#  earningsVsHistory -0.05, nonOperatingShare -0.035, on the GENERAL list only, paid for by
+#  setting CycleHeat (-0.085) to 0.
+#
+#  WHAT IT IS.  The block-model set (`pre_unusual_earnings`) with exactly three weights moved:
+#      CycleHeat          -0.085 ->  0
+#      earningsVsHistory   0     -> -0.050
+#      nonOperatingShare   0     -> -0.035
+#  EVERY OTHER WEIGHT IS BIT-IDENTICAL to the block-model set -- EPStoEPSmean (+0.056667) is KEPT,
+#  which is the difference from the 12-16 candidate above (that one also zeroed it).
+#  Sigma|w| = 1.0 EXACTLY: 0.085 = 0.050 + 0.035, nothing is held unspent and nothing is
+#  renormalised (asserted at import by `_validate()`; float-exact, measured).
+#
+#  SAME ROUTE AS B.5b AND THE CANDIDATE: a post-derivation replacement on the GENERAL vector.
+#  The five cohort vectors derive from GENERAL_BUDGETS via Rule PROP, never from DEPLOYED, so
+#  this does not reach them -- Mining keeps CycleHeat as its largest weight, as before.  The
+#  EnergyShipping side list (carveOut, 2026-12-20) has no cohort vector: it scores on THIS one.
+#
+#  THE THESIS MARGIN STILL HOLDS: earnYield 0.113601 is the largest |w|; the largest new weight
+#  is earningsVsHistory at 0.05.
+UE_SLIGHT_REPLACEMENT = {
+    'CycleHeat':          0.0,
+    'earningsVsHistory': -0.050,
+    'nonOperatingShare': -0.035,
+}
+WEIGHT_SET_UE_SLIGHT = 'unusual_earnings_slight'
+
 WEIGHT_SETS = {
     WEIGHT_SET_PRE_UE: dict(DEPLOYED),                         # block model + thesis transfer
     WEIGHT_SET_UE: _apply_replacement(DEPLOYED, UE_REPLACEMENT),
+    WEIGHT_SET_UE_SLIGHT: _apply_replacement(DEPLOYED, UE_SLIGHT_REPLACEMENT),
 }
 #  The Sigma|w| each named set must have -- checked exactly by `_validate()`.
 WEIGHT_SET_SUM_ABS = {
     WEIGHT_SET_PRE_UE: 1.0,
     WEIGHT_SET_UE: 1.0 - UE_HELD_UNSPENT,
+    WEIGHT_SET_UE_SLIGHT: 1.0,
 }
-ACTIVE_WEIGHT_SET = WEIGHT_SET_PRE_UE
+#  DEPLOYED FROM 2026-12-20 (owner ruling above).  Until then the block-model set was deployed
+#  and the two metrics were published at weight 0.  To score the previous configuration without
+#  editing this file: `depth_horizon_grid.rank_all_anchors(..., weights=WEIGHT_SET_PRE_UE)`.
+ACTIVE_WEIGHT_SET = WEIGHT_SET_UE_SLIGHT
 DEPLOYED = dict(WEIGHT_SETS[ACTIVE_WEIGHT_SET])
 
 

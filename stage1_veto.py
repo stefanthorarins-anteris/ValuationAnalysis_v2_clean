@@ -277,7 +277,9 @@ ENABLED = True
 #  Still a SET rather than a boolean, for the same reason as before: `apply_veto` reports
 #  `applies=False` BY NAME, so "out of scope" and "found nothing" never look the same.
 #  `InvestmentVehicle` is the ONE pool still out of scope -- see `NOT_APPLICABLE_REASONS`.
-VETO_POOLS = ('general', 'REIT', 'Mining', 'FinManager', 'BalanceSheetFin')
+#  `EnergyShipping` (owner, 2026-12-20) is IN, on the GENERAL flag set: its members were general-
+#  pool names until that ruling, so they are vetoed exactly as they were before it moved them.
+VETO_POOLS = ('general', 'REIT', 'Mining', 'FinManager', 'BalanceSheetFin', 'EnergyShipping')
 
 #  --- THE THREE PARAMETERS, EACH A STATED DECISION --------------------------------------
 #  Rows of the newest-first per-source window a flag is evaluated over.  8 is Stage-1's own
@@ -392,6 +394,12 @@ FLAGS = {
 #  NaN.  So no condition below can invert, and none of them re-states a domain.
 POOL_FLAGS = {
     'general': FLAGS,
+
+    #  ENERGY / SHIPPING (owner, 2026-12-20) -- "treat as the general pool is treated".  The SAME
+    #  five-flag object, not a copy: these are ordinary operating companies that were scored and
+    #  vetoed in the general pool until the carve moved them, and a ruling on `FLAGS` must keep
+    #  reaching them.
+    'EnergyShipping': FLAGS,
 
     #  REIT.  Gone: `uCurrentRatio` (a REIT holds essentially no current assets) and
     #  `netDebtToEBITDA` (mortgage debt at 5-8x EBITDA is the DESIGN, not a red flag).

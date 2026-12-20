@@ -252,9 +252,11 @@ def carve_general_universe(pit_universe, merged_cdx, tickers_df, log,
     Leaving it None restores the old whole-pool measurement (and the abort).
 
     THE COST IS LOGGED, NOT HIDDEN: the uncarvable names still enter the ranking and,
-    having no sector, land in `general`.  So the returned pool CONTAINS dead miners and
-    dead REITs.  carveOut banners this on both streams and the count is echoed on the
-    carve line below.
+    having no sector, land in `general`.  So the returned pool CONTAINS sectorless dead
+    miners and REITs, and nearly EVERY dead oil/gas and shipping name (EnergyShipping is
+    carved by industry, and 14 of 7,194 dead names have one), so this pool cannot measure
+    the EnergyShipping carve.  carveOut banners this on both streams and the count is
+    echoed on the carve line below.
     """
     import carveOut as co
     #  `as_of` -> the carve sees only rows PUBLIC by then (`stage2_pit.slice_available`).
@@ -282,7 +284,8 @@ def carve_general_universe(pit_universe, merged_cdx, tickers_df, log,
     log(f"    carve: {d['n_universe']} -> general={d['n_general']} "
         f"(REIT={d['n_REIT']} Mining={d['n_Mining']} "
         f"FIN1={d['n_InvestmentVehicle']} FIN2={d.get('n_FinManager',0)} "
-        f"FIN3={d.get('n_BalanceSheetFin',0)} below_floor={d['n_below_floor']})")
+        f"FIN3={d.get('n_BalanceSheetFin',0)} EnergyShipping={d.get('n_EnergyShipping',0)} "
+        f"below_floor={d['n_below_floor']})")
     if _oos:
         log(f"    carve: SECTORLESS LEAK -- {_oos} uncarvable name(s) (no profile, so no "
             f"sector) are inside general={d['n_general']}; sector coverage was measured "

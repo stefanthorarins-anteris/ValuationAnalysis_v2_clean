@@ -132,7 +132,8 @@ def test_the_pit_carve_no_longer_raises_and_returns_a_usable_general_pool(tmp_pa
     import depth_horizon_grid as dh
     uni, cdx, tickers, live, smap = _pit_inputs()
     monkeypatch.setattr(co, '_load_sector_map', lambda *a, **k: smap)
-    monkeypatch.setattr(co, '_load_industry_map', lambda *a, **k: {})
+    #  a real industry map for the LIVE names: an empty one aborts the carve since 2026-12-20
+    monkeypatch.setattr(co, '_load_industry_map', lambda *a, **k: {s: 'Software' for s in live})
 
     lines = []
     general = dh.carve_general_universe(uni, cdx, tickers, lines.append,

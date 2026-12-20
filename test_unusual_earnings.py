@@ -27,6 +27,7 @@ for _p in (_REPO, os.path.join(_REPO, 'baseline_tools')):
         sys.path.insert(0, _p)
 
 import nan_policy as npol
+import adhoc_penalty as ap
 import postBoRank as pbr
 import scoringWeights as sw
 import stage2_metrics as sm
@@ -232,27 +233,49 @@ def test_C_is_the_non_operating_share_of_TTM_pretax_income():
 
 def test_an_unmeasurable_C_costs_the_TYPICAL_charge_never_the_best_score():
     """Review F4-1.  NaN went through the one-sided ruler as 0 -- the BEST score -- so a
-    missing share escaped the charge.  It is now filled at the typical charge (0.0131, the
-    universe q75 = the median of the charged names), like earningsVsHistory's data gap."""
+    missing share escaped the charge.  It is now filled at the typical charge -- the median of
+    the CHARGED names -- like earningsVsHistory's data gap.  Since review F4 (2026-12-20) the
+    ruler is anchored at 0, so the charged names are those above 0 and the fill is 0.0980 (it
+    was 0.0131, the median above the old median anchor -0.0925)."""
     npol.reset_counts('general')
     ni = [10.0] * 8
     assert _nonop_scored(_q(ni, ibt=[np.nan] * 8)) == NONOP_GAP_FILL   # missing leg
     assert _nonop_scored(_q([])[:0]) == NONOP_GAP_FILL                 # no rows
-    assert NONOP_GAP_FILL == pytest.approx(0.0131)
+    assert NONOP_GAP_FILL == pytest.approx(0.0980)
     c = npol.counts_frame()
     assert ((c['column'] == 'nonOperatingShare')
             & (c['rule'] == npol.RULE_MISSING_TYPICAL_FILL)).any()
     x0, s_ = pbr.FIXED_ONE_SIDED_RULER['nonOperatingShare']
     z = pbr.fixed_one_sided_ruler(pd.Series([NONOP_GAP_FILL]), x0, s_).iloc[0]
     assert z > 0.0                       # charged -- no longer the best score
-    assert (NONOP_GAP_FILL - x0) / s_ == pytest.approx(0.354, abs=0.001)
+    assert (NONOP_GAP_FILL - x0) / s_ == pytest.approx(0.328, abs=0.001)
+
+
+def test_C_is_charged_only_ABOVE_ZERO_so_net_cash_is_not_charged_more_than_leverage():
+    """Review F4 (2026-12-20).  With x0 at the universe median (-0.0925) a name with NO
+    non-operating result paid 0.0108, a net-cash name earning interest paid more, and a name
+    whose interest bill was 9%+ of pre-tax income paid nothing.  Anchored at 0: zero and every
+    negative share (net interest expense) cost nothing, any positive share costs something,
+    the slope s is unchanged, and the bound is still |w| * k."""
+    x0, s_ = pbr.FIXED_ONE_SIDED_RULER['nonOperatingShare']
+    assert x0 == 0.0 and s_ == pytest.approx(0.2984)
+    z = pbr.fixed_one_sided_ruler(pd.Series([-0.46, -0.094, -0.01, 0.0, 0.004, 0.05, 0.27, 50.0]),
+                                  x0, s_).to_numpy(float)
+    assert (z[:4] == 0.0).all()                       # leverage and zero: no charge
+    assert (z[4:] > 0.0).all() and (np.diff(z[4:]) > 0).all()
+    assert z[-1] < pbr.SQUASH_K                       # bounded: charge < |w| * k = 0.105
+    w = abs(sw.DEPLOYED['nonOperatingShare'])
+    assert w * pbr.SQUASH_K == pytest.approx(0.105)
 
 
 def test_the_C_fill_is_INERT_at_weight_0_AggScore_bit_identical():
     """The reviewer's weight-0 neutrality check, as a test: score one pool with the missing
-    C values as NaN (before F4-1) and as the typical fill (after), under the DEPLOYED vector.
-    Every other normalised column, the weighted AggScore and the fill report are identical to
-    the last bit; only C's own (weight-0) normalised column moves."""
+    C values as NaN (before F4-1) and as the typical fill (after), under the BLOCK-MODEL set
+    (`pre_unusual_earnings`, deployed until 2026-12-20, C at weight 0 -- read by NAME so the
+    strict check keeps its meaning after the switch).  Every other normalised column, the
+    weighted AggScore and the fill report are identical to the last bit; only C's own (weight-0)
+    normalised column moves.  The DEPLOYED-set counterpart, where the fill now COSTS, is
+    `test_the_C_fill_COSTS_exactly_its_typical_charge_under_the_deployed_set` below."""
     rng = np.random.default_rng(21)
     n = 60
     base = _pool(n, rng)
@@ -262,8 +285,9 @@ def test_the_C_fill_is_INERT_at_weight_0_AggScore_bit_identical():
     before, after = base.copy(), base.copy()
     before.loc[miss, 'nonOperatingShare'] = np.nan
     after.loc[miss, 'nonOperatingShare'] = NONOP_GAP_FILL
-    w = {k: sw.DEPLOYED.get(k, 0.0) for k in ('RoA', 'earnYield', 'earningsVsHistory',
-                                              'nonOperatingShare')}
+    _pre = sw.WEIGHT_SETS[sw.WEIGHT_SET_PRE_UE]
+    w = {k: _pre.get(k, 0.0) for k in ('RoA', 'earnYield', 'earningsVsHistory',
+                                       'nonOperatingShare')}
     assert w['nonOperatingShare'] == 0.0 and w['RoA'] != 0.0
 
     def score(raw):
@@ -286,6 +310,47 @@ def test_the_C_fill_is_INERT_at_weight_0_AggScore_bit_identical():
     #  not vacuous: C's own normalised value DID move for the missing names (0 -> a charge)
     moved = nb['nonOperatingShare'].to_numpy(float) != na['nonOperatingShare'].to_numpy(float)
     assert moved.sum() == len(miss) and (nb['nonOperatingShare'].to_numpy(float)[moved] == 0).all()
+
+
+def test_the_C_fill_COSTS_exactly_its_typical_charge_under_the_deployed_set():
+    """2026-12-20: C carries -0.035 in the DEPLOYED set, so the typical fill is now a real
+    charge.  Same pool as the weight-0 test: every name's AggScore is bit-identical EXCEPT the
+    unmeasurable ones, which move by EXACTLY w_C * zeta(0.0980) -- the typical charge, once --
+    and no other normalised column moves."""
+    rng = np.random.default_rng(21)
+    n = 60
+    base = _pool(n, rng)
+    base.loc[0:5, 'RoA'] = np.nan
+    base.loc[6:11, 'earnYield'] = np.nan
+    miss = rng.choice(n, 8, replace=False)
+    before, after = base.copy(), base.copy()
+    before.loc[miss, 'nonOperatingShare'] = np.nan
+    after.loc[miss, 'nonOperatingShare'] = NONOP_GAP_FILL
+    w = {k: sw.DEPLOYED.get(k, 0.0) for k in ('RoA', 'earnYield', 'earningsVsHistory',
+                                              'nonOperatingShare')}
+    assert w['nonOperatingShare'] == -0.035 and w['earningsVsHistory'] == -0.05
+
+    def score(raw):
+        norm, _d = pbr.normalizeAndDropNA(raw.copy())
+        wt = norm[['source']].copy()
+        for k, v in w.items():
+            wt[k] = norm[k] * v
+        return norm, pbr.getAggScore(wt.copy()).set_index('source')['AggScore']
+
+    nb, ab = score(before)
+    na, aa = score(after)
+    for k in ('RoA', 'earnYield', 'earningsVsHistory'):
+        np.testing.assert_array_equal(nb[k].to_numpy(float), na[k].to_numpy(float))
+    x0, s_ = pbr.FIXED_ONE_SIDED_RULER['nonOperatingShare']
+    zeta = pbr.fixed_one_sided_ruler(pd.Series([NONOP_GAP_FILL]), x0, s_).iloc[0]
+    assert zeta > 0.0
+    missing = set(base.loc[miss, 'source'])
+    delta = (aa - ab.reindex(aa.index))
+    for s_name, d in delta.items():
+        if s_name in missing:
+            assert d == pytest.approx(-0.035 * zeta, abs=1e-15), s_name
+        else:
+            assert d == 0.0, s_name
 
 
 def test_both_are_REGISTERED_outside_the_row_coverage_seam():
@@ -659,7 +724,8 @@ def test_the_shared_helper_REFUSES_a_column_it_has_no_function_for(monkeypatch):
 def test_D2_is_INERT_at_weight_0_AggScore_ranks_n_missing_and_charges_bit_identical():
     """Delta review D-2, the existing bit-identity style: the same pool scored and charged with
     the published raw as it was BEFORE D-2 (fills in the raw cells) and AFTER (blank + reason),
-    under the DEPLOYED vector.  The scoring frame is the same object in both, so AggScore and
+    under the BLOCK-MODEL set (A and C at weight 0; deployed until 2026-12-20, read by NAME).  The
+    deployed-set counterpart is `test_D2_under_the_DEPLOYED_set_a_fill_is_charged_ONCE` below.  The scoring frame is the same object in both, so AggScore and
     ranks are identical; n_missing (imputed cols), the imputed share and the ladder's charges
     and exclusions are identical to the last bit."""
     rng = np.random.default_rng(23)
@@ -681,8 +747,9 @@ def test_D2_is_INERT_at_weight_0_AggScore_ranks_n_missing_and_charges_bit_identi
     before_raw = scoring.copy()                                  # fills in the raw (pre-D-2)
     after_raw, _rs = pbr.ue_publish_raw(scoring.copy(), reasons)  # blank + reason (D-2)
     assert after_raw['earningsVsHistory'].isna().sum() == len(short) + len(gap)
-    w = {k: sw.DEPLOYED.get(k, 0.0) for k in ('RoA', 'earnYield', 'earningsVsHistory',
-                                              'nonOperatingShare')}
+    _pre = sw.WEIGHT_SETS[sw.WEIGHT_SET_PRE_UE]
+    w = {k: _pre.get(k, 0.0) for k in ('RoA', 'earnYield', 'earningsVsHistory',
+                                       'nonOperatingShare')}
     assert w['earningsVsHistory'] == 0.0 and w['nonOperatingShare'] == 0.0
 
     norm, dropped = pbr.normalizeAndDropNA(scoring.copy())
@@ -711,15 +778,84 @@ def test_D2_is_INERT_at_weight_0_AggScore_ranks_n_missing_and_charges_bit_identi
     assert dropped == [] and len(agg) == n
 
 
+def test_D2_under_the_DEPLOYED_set_a_fill_is_charged_ONCE():
+    """2026-12-20: A (-0.05) and C (-0.035) now score, so the fills are real charges.  The
+    property that must hold is ONCE, NOT TWICE: a short-history or data-gap fill is charged at
+    SCORING (the fill on the one-sided ruler) and must NOT also be charged by the imputation
+    ladder, nor push a name toward its exclusion rung.  An EXCEPTION-NaN (no fill) is the
+    opposite case: it scores 0 on the ruler and is charged once, by the ladder.
+
+    Measured on the same pool as the weight-0 test: the published raw (blank + reason) shows
+    the fills as imputed (`imputed_weight_share` -- the reader sees them), while the share the
+    ladder CHARGES (`charged_weight_share`), its points and its exclusions are bit-identical to
+    the pre-D-2 frame where the fills sat in the raw cells and nothing was imputed."""
+    rng = np.random.default_rng(23)
+    n = 50
+    scoring = _pool(n, rng)
+    scoring.loc[0:5, 'RoA'] = np.nan
+    scoring.loc[6:9, 'earnYield'] = np.nan
+    short, gap, nonop, exc = [10, 11, 12], [13, 14], [15, 16, 17], [18]
+    scoring.loc[short, 'earningsVsHistory'] = FILL
+    scoring.loc[gap, 'earningsVsHistory'] = GAP_FILL
+    scoring.loc[nonop, 'nonOperatingShare'] = NONOP_GAP_FILL
+    scoring.loc[exc, 'nonOperatingShare'] = np.nan               # an exception: NOT filled
+    reasons = {}
+    for i in short:
+        reasons[(scoring.loc[i, 'source'], 'earningsVsHistory')] = sm.EVH_REASON_SHORT_HISTORY
+    for i in gap:
+        reasons[(scoring.loc[i, 'source'], 'earningsVsHistory')] = sm.EVH_REASON_VENDOR_GAP
+    for i in nonop:
+        reasons[(scoring.loc[i, 'source'], 'nonOperatingShare')] = sm.NONOP_REASON_MISSING_LEG
+    for i in exc:
+        reasons[(scoring.loc[i, 'source'], 'nonOperatingShare')] = 'exception: ValueError'
+    before_raw = scoring.copy()
+    after_raw, _rs = pbr.ue_publish_raw(scoring.copy(), reasons)
+    w = {k: sw.DEPLOYED.get(k, 0.0) for k in ('RoA', 'earnYield', 'earningsVsHistory',
+                                              'nonOperatingShare')}
+    assert w['earningsVsHistory'] == -0.05 and w['nonOperatingShare'] == -0.035
+    tot = sum(abs(v) for v in w.values())
+
+    norm, _dropped = pbr.normalizeAndDropNA(scoring.copy())
+    out = {}
+    for label, raw in (('before', before_raw), ('after', after_raw)):
+        _col, name = pbr.missing_data_fill_report(raw, norm, w, csv=False, verbose=False,
+                                                  nan_reasons=reasons)
+        book = ap.PenaltyBook()
+        exc_set, n_ch = pbr.imputation_ladder(name, penalty_book=book, verbose=False)
+        out[label] = (name.set_index('source'), exc_set, n_ch,
+                      book.penalty_series(list(name['source'])).to_numpy())
+    nb, eb, chb, pb_ = out['before']
+    na, ea, cha, pa_ = out['after']
+    #  the CHARGE is identical: fills are not charged a second time, and cannot eject a name
+    assert list(nb['charged_weight_share']) == list(na['charged_weight_share'])
+    assert eb == ea and chb == cha
+    np.testing.assert_array_equal(pb_, pa_)
+    #  the READER still sees every fill as imputed weight, at the metric's own weight
+    for i in short + gap:
+        s_name = scoring.loc[i, 'source']
+        assert na.loc[s_name, 'imputed_weight_share'] == pytest.approx(
+            nb.loc[s_name, 'imputed_weight_share'] + 0.05 / tot, abs=1e-4), s_name
+        assert na.loc[s_name, 'charged_weight_share'] == nb.loc[s_name, 'charged_weight_share']
+    for i in nonop:
+        s_name = scoring.loc[i, 'source']
+        assert na.loc[s_name, 'imputed_weight_share'] == pytest.approx(
+            nb.loc[s_name, 'imputed_weight_share'] + 0.035 / tot, abs=1e-4), s_name
+    #  the EXCEPTION is charged by the ladder -- in both frames, since its raw cell is NaN in both
+    s_exc = scoring.loc[exc[0], 'source']
+    assert na.loc[s_exc, 'charged_weight_share'] == pytest.approx(0.035 / tot, abs=1e-4)
+    #  ...and scores 0 (no charge) on the ruler, so it is charged ONCE there too
+    assert norm.loc[norm['source'] == s_exc, 'nonOperatingShare'].iloc[0] == 0.0
+
+
 # --------------------------------------------------------------------------- #
 #  D.  the weight switch                                                      #
 # --------------------------------------------------------------------------- #
 def test_the_candidate_set_is_the_owners_numbers_and_the_block_model_stays_deployed():
-    """2026-12-16 (later): the unusual-earnings set is a named CANDIDATE; the block-model set
-    is DEPLOYED, so A and C are computed and published at weight 0 by default."""
+    """2026-12-16 (later): the unusual-earnings set is a named CANDIDATE.  The block-model set
+    was DEPLOYED until 2026-12-20 and is still pinned here exactly, by name; the deployed set is
+    now `unusual_earnings_slight` (next test)."""
     pre, ue = sw.WEIGHT_SETS[sw.WEIGHT_SET_PRE_UE], sw.WEIGHT_SETS[sw.WEIGHT_SET_UE]
-    assert sw.ACTIVE_WEIGHT_SET == sw.WEIGHT_SET_PRE_UE and sw.DEPLOYED == pre
-    assert sw.DEPLOYED['earningsVsHistory'] == 0.0 and sw.DEPLOYED['nonOperatingShare'] == 0.0
+    assert sw.ACTIVE_WEIGHT_SET != sw.WEIGHT_SET_UE        # the 12-16 set is still a candidate
     assert ue['earningsVsHistory'] == -0.10
     assert ue['nonOperatingShare'] == -0.035
     assert ue['CycleHeat'] == 0.0 and ue['EPStoEPSmean'] == 0.0
@@ -731,11 +867,44 @@ def test_the_candidate_set_is_the_owners_numbers_and_the_block_model_stays_deplo
     assert sw.UE_HELD_UNSPENT == pytest.approx(0.141667 - 0.135, abs=1e-6)
 
 
+def test_the_DEPLOYED_set_is_the_owners_slight_penalty_and_nothing_else_moved():
+    """Stefán, 2026-12-20: earningsVsHistory -0.05, nonOperatingShare -0.035, paid for by
+    CycleHeat 0.085 -> 0, general vector only.  EPStoEPSmean KEPT.  Every other weight is
+    BIT-IDENTICAL to the block-model set, and Sigma|w| is exactly 1."""
+    pre, dep = sw.WEIGHT_SETS[sw.WEIGHT_SET_PRE_UE], sw.WEIGHT_SETS[sw.WEIGHT_SET_UE_SLIGHT]
+    assert sw.ACTIVE_WEIGHT_SET == sw.WEIGHT_SET_UE_SLIGHT == 'unusual_earnings_slight'
+    assert sw.DEPLOYED == dep and sw.deployed_weights() == sw.weight_set(sw.WEIGHT_SET_UE_SLIGHT)
+    assert dep['earningsVsHistory'] == -0.05
+    assert dep['nonOperatingShare'] == -0.035
+    assert dep['CycleHeat'] == 0.0
+    assert dep['EPStoEPSmean'] == pre['EPStoEPSmean'] > 0          # KEPT
+    moved = {k for k in sw.METRIC_KEYS if pre[k] != dep[k]}
+    assert moved == {'CycleHeat', 'earningsVsHistory', 'nonOperatingShare'}
+    for k in set(sw.METRIC_KEYS) - moved:
+        assert dep[k] == pre[k], k                                  # bit-identical
+    assert abs(pre['CycleHeat']) == abs(dep['earningsVsHistory']) + abs(dep['nonOperatingShare'])
+    assert sw.sum_abs(dep) == 1.0 and sw.WEIGHT_SET_SUM_ABS[sw.WEIGHT_SET_UE_SLIGHT] == 1.0
+    #  getPostDict (what the live scorer reads) carries it
+    import createDicts as cdic
+    pbm, pnew = cdic.getPostDict()
+    W = {**{k: v['w'] for k, v in pbm.items()}, **{k: v['w'] for k, v in pnew.items()}}
+    assert W == dep
+
+
 def test_the_cohort_vectors_are_UNTOUCHED_by_the_replacement():
     for label in sw.COHORT_LABELS:
         assert sw.COHORT_WEIGHTS_RAW[label]['earningsVsHistory'] == 0.0
         assert sw.COHORT_WEIGHTS_RAW[label]['nonOperatingShare'] == 0.0
     assert sw.COHORT_WEIGHTS['Mining']['CycleHeat'] < 0
+    #  and CycleHeat is still MINING's largest weight -- the deployed general change (CycleHeat 0)
+    #  cannot reach it, because the cohorts derive from GENERAL_BUDGETS via Rule PROP
+    _m = sw.COHORT_WEIGHTS_RAW['Mining']
+    assert max(_m, key=lambda k: abs(_m[k])) == 'CycleHeat'
+    #  the cohorts are a pure function of the block model: re-deriving them gives the same floats
+    for label in sw.COHORT_LABELS:
+        again = {k: 0.0 for k in sw.METRIC_KEYS}
+        again.update(sw._block_vector(sw._cohort_budgets(label), sw._cohort_assignment(label)))
+        assert again == sw.COHORT_WEIGHTS_RAW[label], label
 
 
 def test_a_HOT_name_scores_LOWER_and_a_cold_one_is_not_rewarded():
@@ -756,9 +925,13 @@ def test_the_backtest_can_score_either_named_set_and_a_custom_dict():
     pre = dhg.build_weight_override(sw.WEIGHT_SET_PRE_UE)
     assert pre == sw.weight_set(sw.WEIGHT_SET_PRE_UE) and set(pre) == set(sw.METRIC_KEYS)
     assert pre['CycleHeat'] < 0 and pre['earningsVsHistory'] == 0.0
+    #  the PREVIOUS configuration is scoreable by name and is NOT the default any more
+    assert pre != sw.deployed_weights()
     #  the named DEPLOYED set merged over the default vector IS the default vector, so a
     #  default run and a named-set run of the deployed configuration cannot differ
-    assert {**sw.deployed_weights(), **pre} == sw.deployed_weights()
+    dep = dhg.build_weight_override(sw.WEIGHT_SET_UE_SLIGHT)
+    assert {**sw.deployed_weights(), **dep} == sw.deployed_weights()
+    assert dep['earningsVsHistory'] == -0.05 and dep['CycleHeat'] == 0.0
     ue = dhg.build_weight_override(sw.WEIGHT_SET_UE)
     assert ue['earningsVsHistory'] == -0.10 and ue['CycleHeat'] == 0.0
     assert dhg.build_weight_override('default') is None

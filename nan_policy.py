@@ -523,12 +523,16 @@ MISSING_FILL = {
     #  nonOperatingShare (review F4-1, 2026-12-19).  It returned NaN, and the one-sided ruler maps
     #  NaN to 0 -- the BEST score -- so an unmeasurable share escaped the charge that ~half the
     #  measured names pay (160 of 5,142 pool name-anchors, 3.1%, were undefined).  Same price as
-    #  earningsVsHistory's gap: the TYPICAL CHARGE.  0.0131 = the universe q75 of the 4,982
-    #  defined values (stage2_metrics.NONOP_RULER_* derivation), which is the median among the
-    #  charged names (value > x0 = the median) by the same construction as 1.1537 above.  On
-    #  the ruler: squash input 0.354.  No effect at weight 0 (the deployed set).
+    #  earningsVsHistory's gap: the TYPICAL CHARGE -- the median value among CHARGED names.
+    #  0.0980 since 2026-12-20 (review F4): the ruler is now anchored at x0 = 0, so the charged
+    #  names are those with a value > 0 -- 1,469 of the 4,982 defined values of the same 5,142
+    #  passed-veto pool name-anchors (ud_eval2.pkl) -- and 0.0980 is their median.  On the
+    #  ruler: squash input 0.328 (0.0114 AggScore at w -0.035).  It was 0.0131 (the universe q75
+    #  = the median above the old x0 = the universe median -0.0925; squash input 0.354, charge
+    #  0.0123), so an unmeasurable share now costs about the same as before.  In-sample for the
+    #  2018-2022 anchors.  Live from 2026-12-20 (weight -0.035 in the deployed set).
     'nonOperatingShare': (
-        0.0131, 'not measurable (no valid trailing-year block, a missing leg, or zero pre-tax '
+        0.0980, 'not measurable (no valid trailing-year block, a missing leg, or zero pre-tax '
                 'income): filled at the TYPICAL CHARGE -- the median value among charged names '
                 '-- so it is neither the best score (NaN -> 0 on the one-sided ruler) nor a penalty'),
 }

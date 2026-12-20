@@ -2,7 +2,7 @@
 pick_log.py  --  prospective, append-only pick log (forward, un-gameable track record)
 
 Every automatic Sbocker run appends the day's GENERAL top-N shortlist plus each of the
-five cohort side-lists (REIT / Mining / FIN1 / FIN2 / FIN3) as NEW, immutable rows to a
+six cohort side-lists (REIT / Mining / FIN1 / FIN2 / FIN3 / EnergyShipping) as NEW, immutable rows to a
 long/tidy `pick_log.csv` in the repo root -- ONE ROW PER (run, list, stock).
 
 WHY THIS EXISTS: every value number the filter reports today is BACKTEST (reconstructed
@@ -104,13 +104,14 @@ PICK_LOG_COLUMNS = ['as_of', 'logged_at', 'filter_commit',
 
 # Cohort carve-label (from carveOut) -> pick-log `list` tag. Referencing the carveOut
 # constants keeps this in lock-step if a label is ever renamed there. Iteration order here
-# is the log's cohort order: REIT, MINING, FIN1, FIN2, FIN3.
+# is the log's cohort order: REIT, MINING, FIN1, FIN2, FIN3, ENERGYSHIP.
 _COHORT_LABEL_MAP = [
     ('REIT', 'REIT'),
     ('Mining', 'MINING'),
     (_co.FIN1_VEHICLE, 'FIN1'),
     (_co.FIN2_MANAGER, 'FIN2'),
     (_co.FIN3_BALSHEET, 'FIN3'),
+    (_co.ENERGY_SHIPPING, 'ENERGYSHIP'),   # 2026-12-20
 ]
 
 _GENERAL_LIST = 'GENERAL'
@@ -512,7 +513,7 @@ def build_pick_log_rows(resdic, as_of=None, logged_at=None, filter_commit=None):
         _warn_empty_general(gen_frame)
     partial += gen_rows
 
-    # Five cohort side-lists, in fixed REIT/MINING/FIN1/FIN2/FIN3 order.
+    # Six cohort side-lists, in fixed REIT/MINING/FIN1/FIN2/FIN3/ENERGYSHIP order.
     sidelists = resdic.get('carveout_sidelists') or {}
     for carve_label, list_tag in _COHORT_LABEL_MAP:
         sdic = sidelists.get(carve_label)

@@ -976,6 +976,39 @@ def universe_provenance_for_run(configdic, loaded=None, verbose=True):
     return stamp
 
 
+def _prefetch_map_gate(tickerfilter):
+    """Exit code (4) when a carve map is missing before the fetch on a full universe, else None.
+    Prints the banner itself.  On a curated subset universe it only warns."""
+    import carveOut as co
+    import universes as un
+    problem = co.prefetch_map_problem()
+    if problem is None:
+        return None
+    try:
+        subset = un.symbols(tickerfilter) is not None
+    except Exception:
+        subset = False
+    bang = '!' * 78
+    if subset:
+        print('\n'.join(['', bang,
+                         '!!! WARNING BEFORE THE FETCH -- ' + problem,
+                         '!!! Universe %r is a curated subset, so the run proceeds; its list will'
+                         % (tickerfilter,),
+                         '!!! be the un-carved fallback. Build the maps once from a full universe.',
+                         bang, '']), flush=True)
+        return None
+    banner = '\n'.join(['', bang,
+                        '!!! RUN STOPPED BEFORE THE FETCH -- NO API CALLS SPENT ON FUNDAMENTALS !!!',
+                        '!!! ' + problem,
+                        '!!! If a map build ran at universe time it did not produce them (see any',
+                        '!!! warning above this banner). Fix that, or run -force_rebuild_maps,',
+                        '!!! then start again.',
+                        bang, ''])
+    print(banner, file=sys.stderr, flush=True)
+    print(banner, flush=True)
+    return 4
+
+
 def main():
     import sys
     import configuration as cf
@@ -1095,6 +1128,17 @@ def main():
             Tickers_df = gdg.get_tickers(datasource, baseurl, api_key, manualelimtickers, tickerfilter,
                                          sfilt ='all', mcapf = -1, fn = '', as_of=as_of,
                                          force_rebuild_maps=configdic.get('force_rebuild_maps'))
+            # REFUSE THE FETCH WHEN A CARVE MAP IS MISSING (fixes check N1, 2026-12-20).
+            # The carve aborts on an empty sector or industry map, but it runs AFTER the
+            # fetch, and its abort does not stop the run: postBo catches it and ships the
+            # un-carved, un-deduped list.  `get_tickers` above has just had its one chance to
+            # build the maps, so if one is still missing the outcome is already known, and
+            # this is the only point where stopping costs nothing.  Exit code 4 (3 is the
+            # rate-limit stop).  A curated subset universe never authors the maps and is used
+            # for small tests, so it is warned, not stopped.
+            _map_problem = _prefetch_map_gate(tickerfilter)
+            if _map_problem is not None:
+                sys.exit(_map_problem)
             # Assign variables and get financial data and calculate relevant metrics
             cdx_df, BoMetric_df, nrTaT = datandmetricdic['cdx_df'], datandmetricdic['BoMetric_df'], configdic['nrTaT']
             #  `configdic['fsMAnumber']` USED TO SIT BETWEEN compyear AND nrTaT HERE.  The

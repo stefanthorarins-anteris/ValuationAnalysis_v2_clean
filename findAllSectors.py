@@ -865,9 +865,11 @@ def ensure_sector_industry_maps(symbols, baseurl, api_key, batch_size=100, pace=
 
     Best-effort by design: carveOut is credential-less and cannot self-heal, so this
     lives in ingestion. On ANY fetch failure it logs a KEY-MASKED warning and returns
-    WITHOUT writing -- the run then falls through to carveOut's EXISTING behavior
-    (industry-missing -> loud degrade to the keyword rule; sector-missing -> the
-    existing loud abort). It never introduces a NEW hard dependency or abort.
+    WITHOUT writing.  SINCE 2026-12-20 a map that is still missing after this hook is
+    no longer survivable on a full universe: Sbocker refuses to start the fetch
+    (`_prefetch_map_gate`, exit 4), and carveOut aborts the carve on an empty sector
+    OR industry map (the industry map now decides the Energy & Shipping category).
+    This hook itself still never raises.
 
     `universe_is_subset` -- SET IT when `symbols` is a deliberately small, curated
     subset rather than a whole exchange-defined universe (i.e. the `stock_TEST1`

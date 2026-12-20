@@ -609,8 +609,10 @@ def get_tickers(ds, baseurl, api_key, manual_elim=None, tfilt='stock_NA1',sfilt=
         # home. If BOTH maps are already in CWD this is a no-op (cached pickles reused,
         # no rebuild, no API calls); otherwise both are built ONCE from the filtered
         # universe via batched profile calls. Best-effort: a fetch failure logs a masked
-        # warning and falls through to carveOut's existing degrade path -- it never
-        # aborts the universe build.
+        # warning and never aborts the universe build HERE.  Since 2026-12-20 the caller
+        # (Sbocker._prefetch_map_gate) then refuses to start the fetch on a full universe
+        # if a map is still missing, because carveOut now aborts on an empty industry map
+        # as well as an empty sector map.
         # SUBSET UNIVERSES MUST NOT AUTHOR THE SHARED MAPS (2026-08-02).  This hook is
         # handed the FILTERED universe, and `buildSectorIndustryMaps` used to overwrite
         # `sectorsdic_fmp.pickle` outright -- so once an explicit-membership universe

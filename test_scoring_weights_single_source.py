@@ -118,10 +118,15 @@ def test_the_deployed_vector_normalises_to_EXACTLY_one():
     #  CANDIDATE unusual-earnings set sums to 1 - UE_HELD_UNSPENT = 0.99333..., DELIBERATELY: A + C take
     #  0.135 of N's 0.141667 and the rest is held unspent rather than renormalised onto the
     #  other weights (scoringWeights B.5c).  Pinned exactly so a stray edit still fails here.
+    #  SINCE 2026-12-20 the DEPLOYED set is `unusual_earnings_slight` (owner ruling: A -0.05,
+    #  C -0.035, CycleHeat 0, everything else bit-identical) and it ALSO sums to exactly 1.0 --
+    #  0.085 = 0.050 + 0.035 -- so the exact equality is asserted on BOTH the deployed vector
+    #  (through getPostDict, which is what scores) and the block-model set it was derived from.
     assert sw.sum_abs(sw.WEIGHT_SETS[sw.WEIGHT_SET_PRE_UE]) == 1.0
-    assert sw.sum_abs(W) == pytest.approx(sw.WEIGHT_SET_SUM_ABS[sw.ACTIVE_WEIGHT_SET],
-                                          abs=1e-15), sw.sum_abs(W)
-    assert sw.ACTIVE_WEIGHT_SET == sw.WEIGHT_SET_PRE_UE    # the UE set is a candidate
+    assert sw.sum_abs(sw.WEIGHT_SETS[sw.WEIGHT_SET_UE_SLIGHT]) == 1.0
+    assert sw.sum_abs(W) == 1.0, sw.sum_abs(W)
+    assert sw.WEIGHT_SET_SUM_ABS[sw.ACTIVE_WEIGHT_SET] == 1.0
+    assert sw.ACTIVE_WEIGHT_SET == sw.WEIGHT_SET_UE_SLIGHT  # owner, 2026-12-20
     assert sw.UE_HELD_UNSPENT == pytest.approx(0.085 * 5 / 3 - 0.135, abs=1e-15)
     assert sw.sum_abs(sw.WEIGHT_SETS[sw.WEIGHT_SET_UE]) == pytest.approx(
         1.0 - sw.UE_HELD_UNSPENT, abs=1e-15)
@@ -241,10 +246,12 @@ def test_the_legacy_vector_is_NOT_the_deployed_one():
     #  FIN-1-only instrument and the general vector never carried it.
     #  22 of 27 since 2026-12-16: the two unusual-earnings keys are 0 in BOTH (0 in LEGACY,
     #  and 0 in the deployed block-model set -- they are weighted only in the candidate set).
-    assert len(differ) == 22, '22 of 27 differ; got %d' % len(differ)
+    #  24 of 27 since 2026-12-20: the deployed set now weights the unusual-earnings pair
+    #  (-0.05 / -0.035) and LEGACY has them at 0, so they DIFFER again.  `CycleHeat` still
+    #  differs (LEGACY -0.5, deployed 0).  The three genuine agreements are the FIN-1-only keys.
+    assert len(differ) == 24, '24 of 27 differ; got %d' % len(differ)
     assert set(sw.METRIC_KEYS) - set(differ) == {'shareCountChange', 'longTermDebtChange',
-                                                 'navPerShareGrowth', 'earningsVsHistory',
-                                                 'nonOperatingShare'}
+                                                 'navPerShareGrowth'}
 
 
 def test_cohort_BoScore_is_now_ZERO_in_all_five_vectors():

@@ -1696,7 +1696,13 @@ def test_the_two_ceo_numbers():
     where only 4 of 20 do.  If he re-levels it after seeing that, this is the line to edit."""
     assert msc.CAP == 0.25
     assert sw.THESIS_TRANSFER_DELTA == 0.006
-    assert msc.CAPPED_POOLS == frozenset({'general'})
+    #  + EnergyShipping (2026-12-20): scored on the GENERAL vector by ruling, so the SCOPE
+    #  argument against capping a cohort (a designed, concentrated vector) does not apply, and its
+    #  members were capped general-pool names until the carve moved them.  The five designed
+    #  cohorts stay OUT -- asserted by name so widening the cap to one of them still fails here.
+    assert msc.CAPPED_POOLS == frozenset({'general', 'EnergyShipping'})
+    import scoringWeights as _sw
+    assert not (msc.CAPPED_POOLS & set(_sw.COHORT_LABELS))
 
 
 def test_the_delta_is_what_moves_the_e2_pins_and_this_file_no_longer_claims_otherwise():

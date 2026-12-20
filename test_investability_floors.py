@@ -696,9 +696,12 @@ def test_the_adverse_absence_multiplier_LEVEL():
     assert 0.035 <= cost <= 0.075, (
         'a lone adverse EPStoEPSmean absence now costs %.4f AggScore, which is no longer the '
         'same order as the +0.052 advantage the multiplier is sized to remove' % cost)
-    #  It is ALSO the deployed set again (2026-12-16, later): the unusual-earnings set is a
-    #  candidate only.
-    assert sw.DEPLOYED == block
+    #  SINCE 2026-12-20 THE DEPLOYED SET (`unusual_earnings_slight`) KEEPS EPStoEPSmean at
+    #  EXACTLY the block-model weight, so the same arithmetic -- and the same cost -- applies to
+    #  the vector that actually scores.  Asserted on it directly, not inherited.
+    assert sw.DEPLOYED['EPStoEPSmean'] == block['EPStoEPSmean']
+    w_dep = abs(float(sw.DEPLOYED['EPStoEPSmean'])) / sw.sum_abs(sw.DEPLOYED)
+    assert w_dep == w
     #  *** UNDER THE CANDIDATE UNUSUAL-EARNINGS SET THE CHARGE WOULD BE INERT -- STATED. ***
     #  That set gives EPStoEPSmean w = 0 (scoringWeights B.5c), so its median fill confers NO
     #  advantage and the x2.0 charge costs nothing: both sides of the neutralisation are zero,

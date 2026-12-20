@@ -192,7 +192,7 @@ def assert_allow_list_covers_the_weighted_metrics(min_covered=0.80, exempt=None)
     return {pool: cov for pool, (cov, _m) in coverage.items()}
 
 _ALL_COHORTS = ['general', 'REIT', 'Mining', 'InvestmentVehicle',
-                'FinManager', 'BalanceSheetFin']
+                'FinManager', 'BalanceSheetFin', 'EnergyShipping']
 
 # postBmRankingDict keys among the currency-invariant playbook set (grahamNumberToPrice
 # is a postBm key but is NOT in PLAYBOOK_METRICS, so it is excluded here).
@@ -626,7 +626,8 @@ METRIC_BASIS = {
     'CycleHeat': 'self-normalised z, capped [-3,3] (unitless)',
     'earningsVsHistory': 'trailing-year net income minus the median of up to 10 prior one-year '
                          'sums, over their mean absolute value (unitless; HIGHER = more '
-                         'windfall-like; weight 0 deployed, NEGATIVE in the candidate set). '
+                         'windfall-like; a PENALTY, weight -0.05 in the deployed general '
+                         'vector since 2026-12-20, 0 in the cohort vectors). '
                          'Missing for a data reason (gap, zero denominator) is FILLED at 1.1537, '
                          'the typical charge. Fewer than 3 prior years '
                          'is FILLED at 2.341, the screened-universe p90 -- short history costs. '
@@ -634,9 +635,10 @@ METRIC_BASIS = {
                          'earningsVsHistory_reason says why',
     'nonOperatingShare': '(pre-tax income - operating income) / |pre-tax income| over the '
                          'trailing year (unitless; POSITIVE = profit from below the operating '
-                         'line; weight 0 deployed, NEGATIVE in the candidate set). '
+                         'line; a PENALTY, weight -0.035 in the deployed general vector since '
+                         '2026-12-20, 0 in the cohort vectors; charged only ABOVE ZERO). '
                          'Not measurable (no valid trailing year, a missing leg, zero pre-tax '
-                         'income) is FILLED at 0.0131, the typical charge -- scored, never '
+                         'income) is FILLED at 0.0980, the typical charge -- scored, never '
                          'shown: the cell is blank and nonOperatingShare_reason says why',
     'grahamNumberToPrice': 'ratio of trailing-year Graham to price (unitless)',
     #  =========================================================================== #

@@ -796,10 +796,14 @@ def _compute_ticker_metrics(ticker, tempcdx, dcf, bstop, nq, tempcntr,
     # (FIXED_ONE_SIDED_RULER), not the pool z.  An unmeasurable value is FILLED at scoring
     # (stage2_metrics.ue_metric_for_scoring), published blank, and the reason is recorded per name here, the same way EPStoEPSmean's is.
     #
-    #  GUARDED (2026-12-19).  Both are UNWEIGHTED in the deployed set, so an exception in either
-    #  must not cost Stage 2 on an unattended eight-hour run: the name gets NaN for that metric
-    #  and the run log gets one loud line.  No input is known to raise (well-formed cdx); this is
-    #  insurance, and the line makes any trip visible rather than silent.
+    #  GUARDED (2026-12-19).  An exception in either must not cost Stage 2 on an unattended
+    #  eight-hour run: the name gets NaN for that metric and the run log gets one loud line.  No
+    #  input is known to raise (well-formed cdx); this is insurance, and the line makes any trip
+    #  visible rather than silent.  SINCE 2026-12-20 BOTH ARE WEIGHTED (-0.05 / -0.035): an
+    #  exception-NaN scores 0 on the one-sided ruler (no charge there) and is charged ONCE, by
+    #  the imputation ladder, as an ordinary imputed cell -- `_priced_at_scoring` is False for an
+    #  'exception: ...' reason.  A reasoned gap is the opposite: charged once at scoring (the
+    #  fill), never by the ladder.
     #  RAW vs SCORED (delta review D-2): `ue_metric_for_scoring` returns the scoring value (the
     #  fill when unmeasurable -- what this frame always carried) and the reason; the reason is
     #  recorded so the PUBLISHED raw snapshot can be blanked and labelled (`ue_publish_raw`).
@@ -2387,7 +2391,7 @@ def ue_publish_raw(raw_df, nan_reasons):
     """(raw_df with unmeasurable unusual-earnings cells BLANKED, reasons frame).
 
     The Stage-2 loops write the SCORING value into the frame -- for an unmeasurable
-    earningsVsHistory / nonOperatingShare that is the fill (2.341, 1.1537, 0.0131), because the
+    earningsVsHistory / nonOperatingShare that is the fill (2.341, 1.1537, 0.0980), because the
     scorer must charge it.  The raw snapshot is what gets PUBLISHED (CSV, deck, review
     reference), and a fill there reads exactly like a measured number (delta review D-2).  So
     every cell whose recorded reason is not '' (computed) is set to NaN here, and the reason

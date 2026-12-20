@@ -91,7 +91,8 @@ PLAYBOOK_METRICS = [
     'earningsVsHistory', 'nonOperatingShare',
 ]
 
-COHORTS = ['REIT', 'Mining', 'InvestmentVehicle', 'FinManager', 'BalanceSheetFin']
+COHORTS = ['REIT', 'Mining', 'InvestmentVehicle', 'FinManager', 'BalanceSheetFin',
+           'EnergyShipping']   # 2026-12-20: carveOut.SIDE_COHORTS order
 
 # Section-G / distribution-bar metric mapping.
 #   label       : display label
@@ -1128,11 +1129,36 @@ _EXT_CDX_COLS = ['date', 'revenue', 'operatingIncome', 'freeCashFlow', 'netIncom
 #                                            with a same-named raw metric (e.g. RoA).
 # CRITICAL (see spec SIGN-FLIP): the four moat components SGAtoGP/DeptoGP/CapExtoEarnings/
 # TLtoEquity are stored as (threshold - ratio), so a HIGHER value is GOOD -> '↑ better'.
-def _weight_chip(metric, scored_text):
-    """The orientation text for a metric whose weight may be 0 in the DEPLOYED set: a w = 0
+#  metric -> its scored-direction text, recorded by `_weight_chip` so `orient_chip` can re-quote
+#  the weight for a CARVE COHORT's page (see `pool_weight`).
+_WEIGHT_CHIP_TEXT = {}
+
+
+def pool_weight(metric, cohort_label=None):
+    """The weight `metric` carries in the pool a page belongs to: the cohort's own normalised
+    vector for a carve cohort that has one, else the DEPLOYED (general) vector -- which is what
+    the general pool and EnergyShipping (scored on the general vector by ruling) rank on.
+
+    WHY THIS EXISTS (2026-12-20).  The chip read `sw.DEPLOYED` on every page.  When CycleHeat
+    went to 0 in the general vector it would have read 'context only (w = 0)' on the MINING pages,
+    where CycleHeat is the cohort's LARGEST weight."""
+    if cohort_label in (None, 'general'):
+        return float(sw.DEPLOYED.get(metric, 0.0))
+    try:
+        import carveOut as _co
+        vec = _co.cohort_weight_override(cohort_label)
+    except Exception:
+        vec = None
+    return float((vec if vec is not None else sw.DEPLOYED).get(metric, 0.0))
+
+
+def _weight_chip(metric, scored_text, cohort_label=None):
+    """The orientation text for a metric whose weight may be 0 in a pool's vector: a w = 0
     metric is computed and shown for context but does not score, and the chip says so rather
-    than quoting a direction the score does not act on."""
-    w = float(sw.DEPLOYED[metric])
+    than quoting a direction the score does not act on.  `cohort_label` None -> the DEPLOYED
+    (general) vector, which is what the static ORIENTATION table is built from."""
+    _WEIGHT_CHIP_TEXT[metric] = scored_text
+    w = pool_weight(metric, cohort_label)
     return 'context only, not scored (w=0)' if w == 0.0 else '%s (w=%+.3f)' % (scored_text, w)
 
 
@@ -1186,7 +1212,8 @@ ORIENTATION = {
     'Piotroski':    ('0–9 (≥7 strong, ≤3 weak)', '↑ better',
                      'count of 9 fundamental-improvement tests'),
     #  The chip used to quote w=−0.080, stale since the block model gave −0.085 on 2026-08-10.
-    #  The weight is now read from scoringWeights.DEPLOYED (and may be 0 under a candidate set).
+    #  The weight is now read from scoringWeights.DEPLOYED (0 since 2026-12-20 in the general
+    #  vector); a cohort page re-quotes its own pool's weight via `orient_chip(.., cohort_label)`.
     'CycleHeat':    ('[−3,3]', _weight_chip('CycleHeat', '↓ better'),
                      'EPS heat vs the stock’s own history; high = late-cycle risk'),
     'earningsVsHistory': ('0 = own median year (blank if not measurable)',
@@ -1270,13 +1297,16 @@ BENCHMARKS = {
 }
 
 
-def orient_chip(key):
+def orient_chip(key, cohort_label=None):
     """Compact orientation pill for an index/score: 'scale · direction' with the one-line
-    meaning as a tooltip. Returns '' for an unknown key (metric not in the spec table)."""
+    meaning as a tooltip. Returns '' for an unknown key (metric not in the spec table).
+    `cohort_label`: for a weight-quoting chip, quote THAT pool's weight (see `pool_weight`)."""
     o = ORIENTATION.get(key)
     if not o:
         return ''
     scale, direction, meaning = o
+    if cohort_label is not None and key in _WEIGHT_CHIP_TEXT:
+        direction = _weight_chip(key, _WEIGHT_CHIP_TEXT[key], cohort_label)
     return (f'<span class="orient-chip" title="{escape(meaning)}">'
             f'{escape(scale)} · {escape(direction)}</span>')
 
@@ -1625,10 +1655,12 @@ def build_cohort_membership(data):
     cdx = data.get('cdx_df')
     if labels is None or cdx is None or cdx.empty:
         # Graceful fallback: the shortlist membership (pools will be tiny -> min-N suppresses).
-        carveout = data.get('carveout_sidelists', {})
+        #  `or {}` AT BOTH LEVELS (review F1, 2026-12-20): an EMPTY cohort is stored as None by
+        #  postBo, and the carve fallback stores no side lists at all.
+        carveout = data.get('carveout_sidelists') or {}
         mem = {'general': list(data['postrank_df']['source'].unique())}
         for coh in COHORTS:
-            cp = carveout.get(coh, {}).get('postRank', pd.DataFrame())
+            cp = (carveout.get(coh) or {}).get('postRank', pd.DataFrame())
             if cp is not None and not cp.empty:
                 mem[coh] = list(cp['source'].unique())
         return mem
@@ -2142,12 +2174,12 @@ def compute_cohort_percentiles(data):
         cdx_df = data['cdx_df']
         build_rpy_map(cdx_df)       # filing-frequency map for the TTM helpers (R-N2)
         moatdf = data.get('moatdf')
-        carveout = data.get('carveout_sidelists', {})
+        carveout = data.get('carveout_sidelists') or {}     # None-safe: see build_cohort_membership
 
         # Full cohort membership (every ranked peer -> the true benchmark distribution).
         membership = {'general': list(postrank_df['source'].unique())}
         for cohort_label in COHORTS:
-            cohort_dic = carveout.get(cohort_label, {})
+            cohort_dic = carveout.get(cohort_label) or {}
             postrank_cohort = cohort_dic.get('postRank', pd.DataFrame())
             if postrank_cohort is not None and not postrank_cohort.empty:
                 membership[cohort_label] = list(postrank_cohort['source'].unique())
@@ -2566,9 +2598,9 @@ class PresentationBuilder:
         top-5 per cohort). Single source of truth for both the Yahoo fetch set and build."""
         postrank_df = self.data['postrank_df']
         names = list(postrank_df.head(20)['source'])
-        carveout = self.data.get('carveout_sidelists', {})
+        carveout = self.data.get('carveout_sidelists') or {}   # None-safe (empty cohort)
         for cohort_label in COHORTS:
-            cp = carveout.get(cohort_label, {}).get('postRank', pd.DataFrame())
+            cp = (carveout.get(cohort_label) or {}).get('postRank', pd.DataFrame())
             if cp is not None and not cp.empty:
                 names += list(cp.head(5)['source'])
         seen, out = set(), []
@@ -3008,10 +3040,10 @@ class PresentationBuilder:
             return row.iloc[0]
 
         # Try cohort-specific postrank
-        carveout_sidelists = self.data.get('carveout_sidelists', {})
+        carveout_sidelists = self.data.get('carveout_sidelists') or {}   # None-safe (empty cohort)
         for cohort_label, cohort_dic in carveout_sidelists.items():
-            cohort_postrank = cohort_dic.get('postRank', pd.DataFrame())
-            if not cohort_postrank.empty:
+            cohort_postrank = (cohort_dic or {}).get('postRank', pd.DataFrame())
+            if cohort_postrank is not None and not cohort_postrank.empty:
                 row = cohort_postrank[cohort_postrank['source'] == ticker]
                 if not row.empty:
                     return row.iloc[0]
@@ -3331,7 +3363,7 @@ class PresentationBuilder:
                 <table class="metrics-table">
                     <tr><td><strong>Net Debt/EBITDA (ann.)</strong></td><td>{ratio_format(net_debt_ebitda)}x {nde_bar}</td><td>annual EBITDA · trailing EBITDA distorts cyclicals</td></tr>
                     <tr><td><strong>Free Cash Flow</strong></td><td>{ratio_format(fcf)}</td><td>latest Q (currency, no bar)</td></tr>
-                    <tr><td><strong>CycleHeat</strong> {orient_chip('CycleHeat')}</td><td>{ratio_format(cycleheat)} {ch_bar}</td><td>{'context only (w = 0)' if sw.DEPLOYED['CycleHeat'] == 0 else 'scored penalty'}</td></tr>
+                    <tr><td><strong>CycleHeat</strong> {orient_chip('CycleHeat', cohort_label)}</td><td>{ratio_format(cycleheat)} {ch_bar}</td><td>{'context only (w = 0)' if pool_weight('CycleHeat', cohort_label) == 0 else 'scored penalty'}</td></tr>
                 </table>
                 <div class="gap-note">[AISC, cost-curve, reserve-life not obtainable from filter data]</div>
             </div>
@@ -3723,7 +3755,7 @@ class PresentationBuilder:
             if _why and not np.isfinite(safe_float(marker)):
                 val_str = '— <span class="gap-inline">(not measured: %s)</span>' % _why
             vf = self._vf(ev, pool_metric)
-            chip = orient_chip(pool_metric)
+            chip = orient_chip(pool_metric, cohort_label)
             # Financial-cohort suppression (rule 3): gross margin is meaningless for
             # banks/asset managers -> show the value, drop the bar/percentile.
             if pool_metric == 'grossProfitMargin' and cohort_label in FIN_COHORTS:

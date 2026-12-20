@@ -2115,5 +2115,19 @@ def ue_metric_for_scoring(col, tempcdx):
 
 EVH_RULER_X0 = 0.4616
 EVH_RULER_S = 0.9867
-NONOP_RULER_X0 = -0.0925
+#  nonOperatingShare IS ANCHORED AT ZERO, NOT AT ITS MEDIAN (review F4, 2026-12-20).  The 12-16
+#  derivation above put x0 at the universe median, -0.0925.  The median is NEGATIVE because the
+#  typical screened name pays more interest than it earns below the line, so a median anchor
+#  charged a name with NO non-operating result at all (x = 0 -> 0.0108 AggScore at w -0.035),
+#  charged a net-cash name earning interest more (x = +0.05 -> 0.0165), and charged a name whose
+#  interest bill is 9%+ of pre-tax income NOTHING.  Inside this term leverage was favoured over
+#  net cash, which is not what the owner asked to punish ("profit from below the operating line").
+#  At x0 = 0 only a POSITIVE share -- pre-tax income above operating income -- is charged.
+#  THE SLOPE IS UNCHANGED (s = 0.2984, the robust sigma of the same 4,982 values) and so is the
+#  bound: the charge is still |w| * squash(z, k=3) < |w| * 3 = 0.105.  Every x > 0 now charges
+#  LESS than before, by |w| * (squash((x+0.0925)/s) - squash(x/s)): 0.0108 at x = 0, 0.0091 at
+#  0.27, 0.0030 at 1.0, 0.0001 at 5.0 -- so the top of the scale charges essentially the same.
+#  The share of the derivation universe charged falls from 50% (above the median) to 29.5%
+#  (1,469 of 4,982 above zero).  The scoring fill moves with it: nan_policy.MISSING_FILL.
+NONOP_RULER_X0 = 0.0
 NONOP_RULER_S = 0.2984

@@ -360,7 +360,11 @@ CAP = 0.25
 
 #  Only the general pool is capped -- see "SCOPE" above.  A pool label not in here is scored
 #  exactly as it was before this module existed.
-CAPPED_POOLS = frozenset({'general'})
+#  PLUS `EnergyShipping` (2026-12-20).  It is a carve cohort but NOT a designed vector: the owner
+#  ruled it scores on the GENERAL weight vector, so the SCOPE argument above (a cohort vector
+#  concentrates weight by design) does not apply to it -- and its members were general-pool names,
+#  capped, until that ruling carved them out.  Capping it keeps them scored as they were.
+CAPPED_POOLS = frozenset({'general', 'EnergyShipping'})
 
 #  Absolute tolerance for the post-condition check.  The fixed point is exact in real
 #  arithmetic; this covers float64 round-off in the base sum only.

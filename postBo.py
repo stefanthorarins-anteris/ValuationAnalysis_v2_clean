@@ -565,6 +565,7 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
               f"FIN1_Vehicle={diag['n_InvestmentVehicle']}, "
               f"FIN2_Manager={diag.get('n_FinManager', 0)}, "
               f"FIN3_BalanceSheet={diag.get('n_BalanceSheetFin', 0)}, "
+              f"EnergyShipping={diag.get('n_EnergyShipping', 0)}, "
               f"below_floor={diag['n_below_floor']}, unknown_mcap_kept={diag['n_unknown_mcap']})",
               flush=True)
         if gp_count < 100:
@@ -587,6 +588,9 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
             "!!!   financials leaking into the general top-100.                     !!!\n"
             f"!!! Cause: {type(e).__name__}: {e}\n"
             "!!! DO NOT treat this output as a carved deliverable.                  !!!\n"
+            "!!! On a live fetch run the panel is already saved (Bometric_*.pickle,  !!!\n"
+            "!!!   unless -savebometric 0): fix the cause, then re-run with          !!!\n"
+            "!!!   -loadbometric. No re-fetch is needed.                             !!!\n"
             + "!" * 78 + "\n")
         # stderr first (survives stdout redirection and tqdm progress-bar noise).
         print(banner, file=sys.stderr, flush=True)
@@ -906,10 +910,15 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
                     continue
                 bm = bmdf[bmdf['source'].isin(list(head.source))].reset_index(drop=True)
                 cd = cdx_df[cdx_df['source'].isin(list(head.source))].reset_index(drop=True)
-                # per-cohort weight vector (general/main pool keeps the default)
-                wov = co.COHORT_WEIGHTS.get(label)
+                # per-cohort weight vector (general/main pool keeps the default).  A cohort in
+                # `co.GENERAL_VECTOR_COHORTS` (EnergyShipping, 2026-12-20) gets None -- the
+                # GENERAL vector -- BY RULING; a label with no decision at all RAISES here and
+                # costs only its own side-list (the except below), never silently the general
+                # weights.
+                wov = co.cohort_weight_override(label)
                 print(f"CARVE-OUT side-list '{label}': ranking {len(head)} names"
-                      f"{' with per-cohort weights' if wov else ''}", flush=True)
+                      f"{' with per-cohort weights' if wov else ' on the GENERAL weight vector (by ruling)'}",
+                      flush=True)
                 # RULE UNM's OTHER HALF, reported at the point of use (E-2, 2026-08-04).
                 # A block whose question APPLIES but has no instrument keeps its budget and
                 # spends it on nothing; the spendable weights then renormalise to 1, which

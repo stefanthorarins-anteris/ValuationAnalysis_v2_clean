@@ -1183,6 +1183,16 @@ def test_the_coverage_thresholds_sit_between_the_measured_healthy_and_poisoned_c
         'a healthy run (87.1%) must not trip the warning')
 
 
+def _stub_full_industry_map(monkeypatch):
+    """An industry map covering every synthetic name these SECTOR-guard tests can build.
+
+    Since 2026-12-20 (review F1) an empty industry map ABORTS the carve, as an empty sector map
+    does, so a sector-guard test that wants the carve to PROCEED must hand it a real one.  It
+    covers every 'S'/'L'/'D' name, so the industry guard is never what these tests measure."""
+    syms = ['%s%04d' % (p, i) for p in 'SLD' for i in range(2100)]
+    monkeypatch.setattr(co, '_load_industry_map', lambda *a, **k: {s: 'Software' for s in syms})
+
+
 def _carve_inputs(n_pool, n_covered):
     pool = ['S%04d' % i for i in range(n_pool)]
     bo = pd.DataFrame({'source': pool, 'BoScore': [1.0] * n_pool})
@@ -1214,7 +1224,7 @@ def test_carve_ABORTS_when_the_sector_map_covers_a_fraction_of_the_pool(tmp_path
 def test_carve_WARNS_but_proceeds_on_thin_coverage_and_is_QUIET_when_healthy(
         tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(co, '_load_industry_map', lambda *a, **k: {})
+    _stub_full_industry_map(monkeypatch)   # an EMPTY industry map aborts since 2026-12-20
 
     bo, cdx, tickers, _ = _carve_inputs(1000, 600)             # 60% -> warn, proceed
     monkeypatch.setattr(co, '_load_sector_map',
@@ -1287,7 +1297,7 @@ def test_scoping_coverage_to_the_live_sources_lets_the_pit_carve_RUN(tmp_path, m
     monkeypatch.chdir(tmp_path)
     bo, cdx, tickers, live, smap = _pit_carve_inputs(1769, 2088, 1769)
     monkeypatch.setattr(co, '_load_sector_map', lambda *a, **k: smap)
-    monkeypatch.setattr(co, '_load_industry_map', lambda *a, **k: {})
+    _stub_full_industry_map(monkeypatch)   # an EMPTY industry map aborts since 2026-12-20
 
     part = co.partition_universe(bo, cdx, tickers, coverage_scope=live)
     out = capsys.readouterr().out
@@ -1309,7 +1319,7 @@ def test_the_scoped_carve_ANNOUNCES_the_sectorless_leak_into_general(tmp_path, m
     monkeypatch.chdir(tmp_path)
     bo, cdx, tickers, live, smap = _pit_carve_inputs(100, 40, 100)
     monkeypatch.setattr(co, '_load_sector_map', lambda *a, **k: smap)
-    monkeypatch.setattr(co, '_load_industry_map', lambda *a, **k: {})
+    _stub_full_industry_map(monkeypatch)   # an EMPTY industry map aborts since 2026-12-20
 
     #  dedup=False so the assertion is about LABELLING, not about issuer collapse: every
     #  synthetic name here carries the identical market cap, so the issuer de-dup legitimately
@@ -1347,7 +1357,7 @@ def test_thin_coverage_inside_the_scope_still_WARNS(tmp_path, monkeypatch, capsy
     monkeypatch.chdir(tmp_path)
     bo, cdx, tickers, live, smap = _pit_carve_inputs(1000, 500, 600)   # 60% of the live names
     monkeypatch.setattr(co, '_load_sector_map', lambda *a, **k: smap)
-    monkeypatch.setattr(co, '_load_industry_map', lambda *a, **k: {})
+    _stub_full_industry_map(monkeypatch)   # an EMPTY industry map aborts since 2026-12-20
     co.partition_universe(bo, cdx, tickers, coverage_scope=live)
     out = capsys.readouterr().out
     assert 'THIN SECTOR-MAP COVERAGE' in out, out[-1200:]

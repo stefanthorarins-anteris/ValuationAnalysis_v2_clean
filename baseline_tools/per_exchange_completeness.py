@@ -366,7 +366,7 @@ def main():
     lab_grp = pd.Series(labels.index.map(keyfn), index=labels.index)
     pop['4_issuers_postdedup'] = lab_grp.value_counts()
     for lab in ('general', 'REIT', 'Mining', 'InvestmentVehicle', 'FinManager',
-                'BalanceSheetFin'):
+                'BalanceSheetFin', 'EnergyShipping'):
         s = pd.Series(list(memb.get(lab, [])))
         pop['5_%s' % lab] = s.map(keyfn).value_counts() if len(s) else 0
     below = set(labels.index) - set().union(*[set(memb.get(l, [])) for l in memb])

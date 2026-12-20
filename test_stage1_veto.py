@@ -25,7 +25,7 @@ import stage1_veto as sv
 #  THE FIVE COHORT LABELS the carve-out emits, and the ONE that is out of scope.  Named once so a
 #  pool added to `VETO_POOLS` without a decision here shows up as a failure rather than as a
 #  cohort nobody remembered to test.
-_IN_SCOPE = ('general', 'REIT', 'Mining', 'FinManager', 'BalanceSheetFin')
+_IN_SCOPE = ('general', 'REIT', 'Mining', 'FinManager', 'BalanceSheetFin', 'EnergyShipping')
 _OUT_OF_SCOPE = ('InvestmentVehicle',)
 
 
@@ -78,7 +78,7 @@ def test_the_flag_ships_ON_and_the_scope_is_pinned_as_POOL_PLUS_FLAG_SET_PAIRS()
     """
     assert sv.ENABLED is True
     assert tuple(sv.VETO_POOLS) == ('general', 'REIT', 'Mining', 'FinManager',
-                                    'BalanceSheetFin')
+                                    'BalanceSheetFin', 'EnergyShipping')
     #  Each cohort's set is the flags claimed DEFINED on its balance sheet -- every one a unity
     #  or a sign test, no cohort-specific threshold anywhere.
     assert {p: sorted(sv.pool_flags(p)) for p in sv.VETO_POOLS} == {
@@ -105,10 +105,16 @@ def test_the_flag_ships_ON_and_the_scope_is_pinned_as_POOL_PLUS_FLAG_SET_PAIRS()
         #  it fails 40 of 125 here (RBC, TD, Scotiabank, BMO, ...) because interest expense is a
         #  bank's COST OF GOODS, not its debt service.
         'BalanceSheetFin': ['returnOnAssets'],
+        #  EnergyShipping (owner, 2026-12-20): "treat as the general pool is treated" -- its
+        #  members were general-pool names until the carve moved them.
+        'EnergyShipping': ['CFOlessEarnings', 'netDebtToEBITDA', 'returnOnAssets',
+                           'uCurrentRatio', 'uInterestCoverage'],
     }
     #  `general` must be the SAME OBJECT as `FLAGS`, not a copy, so the general pool cannot drift
-    #  from the five-flag set the module docstring describes.
+    #  from the five-flag set the module docstring describes.  EnergyShipping too: a later ruling
+    #  on the general flags must keep reaching the names the carve moved out.
     assert sv.POOL_FLAGS['general'] is sv.FLAGS
+    assert sv.POOL_FLAGS['EnergyShipping'] is sv.FLAGS
     #  And the six carve-out cohorts are exhaustively accounted for: in scope, or ruled out BY
     #  NAME with a reason.  A seventh pool appearing in neither list fails here.
     assert set(_IN_SCOPE) | set(_OUT_OF_SCOPE) == set(sv.VETO_POOLS) | set(
@@ -654,7 +660,8 @@ def test_the_pools_override_lets_an_offline_AB_measure_a_cohort_without_mutating
                               enabled=True, pools=('general', 'InvestmentVehicle'))
     assert list(kept['source']) == ['GOOD'] and rep['applies'] is True
     assert tuple(sv.VETO_POOLS) == ('general', 'REIT', 'Mining', 'FinManager',
-                                    'BalanceSheetFin'), 'the override mutated module state'
+                                    'BalanceSheetFin', 'EnergyShipping'), \
+        'the override mutated module state'
 
 
 def test_an_UNLISTED_pool_defaults_to_the_FULL_general_set_never_an_empty_one():

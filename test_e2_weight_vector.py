@@ -30,10 +30,11 @@ import pytest
 import scoringWeights as sw
 import stage2_metrics as s2m
 
-#  THE BLOCK-MODEL VECTOR -- block model + the CEO's thesis transfer -- and STILL THE DEPLOYED SET
-#  (ACTIVE_WEIGHT_SET == WEIGHT_SET_PRE_UE, pinned in test_scoring_weights_single_source).  The
-#  unusual-earnings replacement (scoringWeights B.5c) is a named CANDIDATE set that zeroes the N
-#  block's two members and adds `earningsVsHistory` / `nonOperatingShare`; it is NOT deployed.
+#  THE BLOCK-MODEL VECTOR -- block model + the CEO's thesis transfer.  It was the DEPLOYED set until
+#  2026-12-20; since then the deployed set is `unusual_earnings_slight` (scoringWeights B.5c: this
+#  vector with CycleHeat 0, earningsVsHistory -0.05, nonOperatingShare -0.035, pinned in
+#  test_unusual_earnings.py and test_scoring_weights_single_source).  The 12-16 replacement
+#  (A -0.10, C -0.035, CycleHeat and EPStoEPSmean 0) stays a named candidate.
 #  Every assertion in this file is about the BLOCK MODEL and the thesis transfer, so it reads
 #  that set by name (its meaning survives a future switch).  B.5c itself is pinned in
 #  test_unusual_earnings.py, and the margin assertions below are made on BOTH vectors.
@@ -234,11 +235,17 @@ def test_CycleHeat_is_still_NEGATIVE():
     """The one sign in the vector, and it has survived every re-weighting: a hot late-cycle
     EPS is a PENALTY.  Cheap to assert, catastrophic to get wrong -- an inverted CycleHeat
     ranks the hottest names first."""
-    #  In the BLOCK-MODEL vector, which is the deployed one -- so DEPLOYED is strictly negative
-    #  too.  Only the unusual-earnings CANDIDATE set (B.5c, not deployed) zeroes it.
+    #  In the BLOCK-MODEL vector -- the sign lives on the ASSIGNMENT, and the block model still
+    #  derives it negative.  SINCE 2026-12-20 the DEPLOYED general vector carries CycleHeat at
+    #  EXACTLY 0 (owner ruling; its 0.085 now pays for the two unusual-earnings penalties), so the
+    #  sign cannot invert there -- it is zero, asserted exactly.  And the cohorts are untouched:
+    #  Mining's CycleHeat is still strictly negative (and still its largest weight, pinned below).
     assert _BLOCK_SHIPPED['CycleHeat'] < 0
     assert sw.GENERAL_ASSIGNMENT['CycleHeat'][3] == -1
-    assert sw.DEPLOYED['CycleHeat'] < 0
+    assert sw.DEPLOYED['CycleHeat'] == 0.0
+    assert sw.COHORT_WEIGHTS_RAW['Mining']['CycleHeat'] < 0
+    #  no deployed weight may carry the WRONG sign for a penalty: both new ones are negative
+    assert sw.DEPLOYED['earningsVsHistory'] < 0 and sw.DEPLOYED['nonOperatingShare'] < 0
 
 
 # --------------------------------------------------------------------------- #
@@ -267,6 +274,13 @@ def test_earnYield_is_the_LARGEST_single_weight_in_the_general_vector():
     assert abs(_ue[sw.THESIS_METRIC]) > _largest_other(_ue, sw.THESIS_METRIC)
     assert _largest_other(_ue, sw.THESIS_METRIC) == pytest.approx(
         abs(_ue['earningsVsHistory']), abs=1e-15)
+    #  AND IN THE DEPLOYED SET (2026-12-20, `unusual_earnings_slight`): the three moved weights
+    #  are all at or below 0.085, so the runner-up is still `incomeQuality` and the margin is
+    #  the block-model set's, unchanged (1.1532x).
+    _dep = sw.WEIGHT_SETS[sw.WEIGHT_SET_UE_SLIGHT]
+    assert _dep == sw.DEPLOYED
+    assert abs(_dep[sw.THESIS_METRIC]) > _largest_other(_dep, sw.THESIS_METRIC)
+    assert _largest_other(_dep, sw.THESIS_METRIC) == abs(_dep['incomeQuality'])
     #  UNCHANGED THROUGH THE 2026-08-10 N RE-BUDGET TOO, for the same reason: `earnYield` and
     #  `incomeQuality` are both non-N, so both scale by 0.98005780 and the ratio is invariant.
     #  Asserted anyway -- the invariance is a property of the METHOD (a proportional take),
@@ -704,6 +718,8 @@ def test_the_allow_list_is_TIED_to_the_weight_vector_now():
     #  2026-12-16: unchanged at 0.8946 with the block-model set deployed.  Under the CANDIDATE
     #  unusual-earnings set it would read 0.9510 (N's weight moves off the exempt
     #  `EPStoEPSmean` onto two allow-listed, dimensionless metrics) -- asserted too.
+    #  2026-12-20: still 0.8946 under the DEPLOYED `unusual_earnings_slight` set -- CycleHeat's
+    #  0.085 moved onto `earningsVsHistory` / `nonOperatingShare`, all three on the allow-list.
     assert covered['general'] == pytest.approx(0.8946, abs=0.005)
     ue_cov = rr.allow_list_coverage(weights={'general': sw.WEIGHT_SETS[sw.WEIGHT_SET_UE]})
     assert ue_cov['general'][0] == pytest.approx(0.9510, abs=0.005)

@@ -1,7 +1,7 @@
 """
 carveOut.py  --  cohort carve-out (partition + per-cohort re-weight, not re-score)
 
-Partitions the full BoScore-ranked universe into a GENERAL pool plus FIVE DISJOINT
+Partitions the full BoScore-ranked universe into a GENERAL pool plus SIX DISJOINT
 side-cohorts at the postBo seam, BEFORE the historical head(100) selection, applies
 a uniform market-cap floor, and ranks each pool with the SAME machinery
 (postBoScoreRanking) under a per-cohort weight override.  The MAIN shortlist is drawn
@@ -12,7 +12,7 @@ are swapped per cohort; the scoring machinery itself is the existing pipeline.
 Design source: valuation-specialist carve-out design + fmp-specialist detection
 findings + CEO cohort taxonomy (2026-07-13).
 
-The five side-cohorts (sector from sectorsdic_fmp.pickle; industry from
+The six side-cohorts (sector from sectorsdic_fmp.pickle; industry from
 industrydic_fmp_*.pickle):
   REIT     : sector == 'Real Estate'.
   Mining   : sector == 'Basic Materials' (whole-sector -- name-matching MISSES the
@@ -32,10 +32,14 @@ industrydic_fmp_*.pickle):
              misses.
   FIN-3 BalanceSheetFin : the residual financials -- banks, lenders (incl. consumer
              lenders, per CEO), insurers.  Everything financial not caught above.
+  EnergyShipping : FMP industry 'Marine Shipping' or any '* Oil & Gas *' industry, taken
+             only from names the rules above left general (owner, 2026-12-20).  Scored on
+             the GENERAL weight vector (no cohort vector) -- see ENERGY_SHIPPING below.
 
 Routing order per symbol (classify()): 1. FIN-1 vehicle (fingerprint + name);
 2. FIN-2 vs FIN-3 by industry (primary) with the manager override; the rest of the
-universe falls to REIT / Mining by sector, else general.
+universe falls to REIT / Mining by sector; of what is left, EnergyShipping by industry, else
+general.
 
 The market-cap floor ($25M default) is applied to the general pool AND every
 side-list uniformly.  Names with UNKNOWN market cap are KEPT (never dropped on a
@@ -241,11 +245,85 @@ MINING_SECTOR = 'Basic Materials'
 SECTOR_COVERAGE_ABORT_BELOW = 0.50
 SECTOR_COVERAGE_WARN_BELOW = 0.75
 SECTOR_COVERAGE_HEALTHY_REF = 0.871
+# Industry-map COVERAGE thresholds (2026-12-20, review F1/F2).  Until the EnergyShipping cohort the
+# industry map only refined the FIN-2/FIN-3 split, so a missing or partial map degraded a label
+# and nothing else.  EnergyShipping is decided BY INDUSTRY ALONE, so an uncovered general-pool
+# name now stays in the general list even if it is a tanker owner or an oil producer: the
+# industry map has become a carve input of the same rank as the sector map.  Measured over the
+# GENERAL-ELIGIBLE names (label 'general' or EnergyShipping, inside `coverage_scope`) because
+# those are the only names whose placement the industry map decides.  The cuts are the sector
+# map's, on purpose: a healthy map covers ~99% (98.9% of the 2026-01-08 pool; 100% of the
+# 2026-12-15 general-eligible names -- INDUSTRY_COVERAGE_HEALTHY_REF), a map built by a subset
+# run covers a few percent, and the sector guard's 50/75 cuts separate those just as cleanly.
+# THE TWO GUARDS DO NOT MEASURE THE SAME NAMES (fixes check N3, 2026-12-20): the sector guard
+# counts the whole pool, this one only the general-eligible names, where sectorless names
+# concentrate.  So the two ratios can differ in either direction (12-15 maps: sector 81.6%,
+# industry 100%), and in a narrow band (sector coverage roughly 50-56%) this guard can abort a
+# run the sector guard only warns on.  Accepted: such a run is already degraded and warned.
+INDUSTRY_COVERAGE_ABORT_BELOW = 0.50
+INDUSTRY_COVERAGE_WARN_BELOW = 0.75
+INDUSTRY_COVERAGE_HEALTHY_REF = 0.989
 FINANCIAL_SECTOR = 'Financial Services'
 # Financial-Services sub-cohort labels
 FIN1_VEHICLE = 'InvestmentVehicle'
 FIN2_MANAGER = 'FinManager'
 FIN3_BALSHEET = 'BalanceSheetFin'
+
+# --- ENERGY / SHIPPING (owner ruling, 2026-12-20) -----------------------------------------
+# Stefán, 2026-12-20: *"we have categories. Seems to me that we should not include shipping and
+# oil and gas in the top 20."*  So they leave the GENERAL pool before head(100) -- the general
+# top 100 / top 20 BACKFILL, exactly as for Mining -- and get their own side list.
+#
+# MEMBERSHIP IS BY FMP `industry`, NOT BY SECTOR, and that is the ruling's own boundary: the FMP
+# 'Energy' sector also holds Coal and Uranium (which stay where they are), and shipping sits in
+# 'Industrials' beside airlines and trucking.  Members: industry == 'Marine Shipping', or any
+# industry whose name contains 'Oil & Gas' (E&P, Integrated, Equipment & Services, Midstream,
+# Refining & Marketing, Drilling, 'Oil & Gas Energy' ...).  Nothing else -- 'Regulated Gas' (a
+# utility) does not contain 'Oil & Gas' and stays general.
+#
+# ONLY A NAME THAT WOULD OTHERWISE BE 'general' IS ROUTED HERE.  The five existing cohorts are
+# decided first and are bit-identical to before; an oil-and-gas industry string on a name the
+# sector map calls Basic Materials / Real Estate / Financial Services leaves it where it was.
+#
+# AN UNMAPPED NAME FOLLOWS THE EXISTING CONVENTION: no industry entry -> it stays 'general', the
+# same default `classify` gives a name with no sector (see COHORT_FORENSIC_VALIDITY's note:
+# 'general' certifies nothing about an unmapped name).  It is NOT silent: `partition_universe`
+# (a) ABORTS on an empty industry map and measures industry coverage of the general-eligible
+# names against INDUSTRY_COVERAGE_* (review F1/F2, 2026-12-20), (b) fills a dedup survivor's
+# missing industry from its sibling lines, and (c) names every general-pool name in the 'Energy'
+# or 'Industrials' sector that has no industry -- the population that could be an oil/gas or
+# shipping name the map failed to label (`diagnostics['energyshipping_unresolved']`).  On the
+# 2026-12-15 panel that list is EMPTY.
+#
+# THE BACKTEST CANNOT MEASURE THIS COHORT.  Of the 7,194 dead names in the point-in-time registry
+# only 14 have an industry, while 3,292 have a real sector (175 Basic Materials, 147 Real Estate,
+# 131 Energy).  So in the backtest a dead miner or dead REIT WITH a sector is carved out like a
+# live one, but a dead oil/gas name almost never is (1 of the 131 dead Energy names has an oil/gas
+# industry), and dead shippers are not carved at all.  The backtest's general pool therefore
+# KEEPS nearly every dead oil/gas/shipping name that the live general pool excludes; this leak is
+# much larger than the sectorless-name leak for Mining/REIT.  (Measured by the cold review
+# against dead_fundamentals_20260713_104350.pickle and the 12-15 maps.)
+#
+# SCORED ON THE GENERAL WEIGHT VECTOR (owner ruling): this cohort has NO entry in
+# scoringWeights.COHORT_WEIGHTS and is listed in GENERAL_VECTOR_COHORTS instead, so
+# `cohort_weight_override` returns None for it -- deliberately, and by name, never by a missing
+# dict key (see the guard below `_EXPECTED_COHORT_LABELS`).
+ENERGY_SHIPPING = 'EnergyShipping'
+ENERGY_SHIPPING_INDUSTRIES_EXACT = frozenset({'Marine Shipping'})
+ENERGY_SHIPPING_INDUSTRY_SUBSTRING = 'Oil & Gas'
+ENERGY_SECTOR = 'Energy'
+# The FMP sectors an EnergyShipping name can sit in: oil & gas under 'Energy', 'Marine Shipping'
+# under 'Industrials'.  A general-pool name in one of these with NO industry is the population
+# that could be a member the map failed to label (`energyshipping_unresolved`).
+ENERGY_SHIPPING_SECTORS = frozenset({ENERGY_SECTOR, 'Industrials'})
+
+
+def is_energy_shipping_industry(industry):
+    """True iff an FMP industry string puts a name in the EnergyShipping cohort."""
+    if not isinstance(industry, str) or not industry:
+        return False
+    return (industry in ENERGY_SHIPPING_INDUSTRIES_EXACT
+            or ENERGY_SHIPPING_INDUSTRY_SUBSTRING in industry)
 
 #  --- WHAT EACH CARVE LABEL SAYS ABOUT THE FORENSIC MODELS (Q-44, 2026-08-31) -------------
 #  `classify` above routes ENTIRELY off the run's own sector map: REIT <- 'Real Estate',
@@ -270,6 +348,14 @@ COHORT_FORENSIC_VALIDITY = {
     FIN1_VEHICLE:   False,       # all three FIN-* labels are sector 'Financial Services',
     FIN2_MANAGER:   False,       # so the Beneish / Montier / Sloan models do not apply to
     FIN3_BALSHEET:  False,       # any of them
+    #  EnergyShipping (2026-12-20): oil & gas producers, service companies, refiners, pipelines
+    #  and shipowners are ordinary OPERATING companies -- they sell a product or a service, carry
+    #  receivables and depreciate real plant -- and until 2026-12-20 every one of them was scored
+    #  in the general pool, where the models ran on them.  Decided by INDUSTRY, so unlike 'general'
+    #  the label does certify that the name is not a financial.  Not re-measured cohort-by-cohort
+    #  the way Q-66 measured Mining; the known cyclical caveat (a commodity-price swing moves SGI
+    #  and GMI) is the same one the general pool always carried for these names.
+    ENERGY_SHIPPING: True,
 }
 
 
@@ -420,6 +506,7 @@ COHORT_FORENSIC_REASON = {
                     'that can is selected by FMP mapping rather than by anything about the '
                     'business',
     'Mining':       '',
+    ENERGY_SHIPPING: '',
     FIN1_VEHICLE:   'the Beneish / Montier / Sloan models do not apply to a closed-end fund, '
                     'investment trust or BDC -- it has no trade receivables, no inventory, '
                     'no cost of revenue and no depreciable plant, and its earnings are '
@@ -626,6 +713,38 @@ if set(COHORT_WEIGHTS) != _EXPECTED_COHORT_LABELS:
         'carveOut expects %s, scoringWeights supplies %s. A cohort with no weight '
         'vector silently ranks on the GENERAL weights.'
         % (sorted(_EXPECTED_COHORT_LABELS), sorted(COHORT_WEIGHTS)))
+
+#  SIDE COHORTS SCORED ON THE GENERAL VECTOR, BY RULING (EnergyShipping, owner 2026-12-20).  The
+#  guard above exists because a label MISSING from COHORT_WEIGHTS would fall through
+#  `.get(label)` to None and rank on the general vector without anyone deciding it.  A cohort
+#  that SHOULD rank on the general vector is therefore listed here, by name, and must NOT also
+#  carry a cohort vector -- so "general vector" is always a decision and never a dict miss.
+GENERAL_VECTOR_COHORTS = frozenset({ENERGY_SHIPPING})
+if GENERAL_VECTOR_COHORTS & set(COHORT_WEIGHTS):
+    raise RuntimeError('carveOut: %s are ruled to score on the GENERAL vector but also carry a '
+                       'cohort vector in scoringWeights.COHORT_WEIGHTS'
+                       % sorted(GENERAL_VECTOR_COHORTS & set(COHORT_WEIGHTS)))
+
+#  EVERY SIDE COHORT, in presentation / partition order.  The single list every consumer
+#  (partition_universe, postBo, the deck, the pick log, reviewReference) iterates.
+SIDE_COHORTS = ('REIT', 'Mining', FIN1_VEHICLE, FIN2_MANAGER, FIN3_BALSHEET, ENERGY_SHIPPING)
+if set(SIDE_COHORTS) != _EXPECTED_COHORT_LABELS | GENERAL_VECTOR_COHORTS:
+    raise RuntimeError('carveOut: SIDE_COHORTS %s != cohort-vector labels %s + general-vector '
+                       'labels %s' % (SIDE_COHORTS, sorted(_EXPECTED_COHORT_LABELS),
+                                      sorted(GENERAL_VECTOR_COHORTS)))
+
+
+def cohort_weight_override(label):
+    """The `weight_override` a side list is ranked with: the cohort's own normalised vector, or
+    None -- the GENERAL (deployed) vector -- for a cohort in GENERAL_VECTOR_COHORTS.  RAISES on a
+    label that is in neither, so a new carve label cannot silently inherit the general weights
+    (the failure the import guard above names)."""
+    if label in GENERAL_VECTOR_COHORTS:
+        return None
+    if label in COHORT_WEIGHTS:
+        return COHORT_WEIGHTS[label]
+    raise KeyError('carveOut: no weight decision for carve label %r -- add it to '
+                   'scoringWeights.COHORT_WEIGHTS or to GENERAL_VECTOR_COHORTS' % (label,))
 
 # --- market-cap band segmentation (ADDITIVE size axis over the GENERAL pool) ---
 # SINGLE SOURCE OF TRUTH for BOTH band SELECTION (partition_by_marketcap) and per-
@@ -1311,6 +1430,65 @@ def _is_known_sector(sec):
     return bool(sec) and sec not in _UNKNOWN_SECTORS
 
 
+def _has_industry(industry):
+    """True only for a real FMP industry string (not None / NaN / empty / a sentinel)."""
+    return isinstance(industry, str) and _is_known_sector(industry)
+
+
+def propagate_industry_to_survivors(industry_map, member_to_survivor, names=None,
+                                    sector_map=None):
+    """Fill a dedup survivor's MISSING industry with its siblings' EnergyShipping industry
+    (review F2, 2026-12-20; narrowed after the fixes check, N2).
+
+    Returns (new_map, filled) where `filled` is {survivor: industry} for every fill made.  The
+    input map is not mutated.  A fill is made only when ALL of these hold:
+      * the survivor has no real industry of its own (its own industry is never overruled);
+      * the survivor's sector (AFTER dedup propagation, passed as `sector_map`) is not REIT,
+        Mining or Financial Services.  Those names can never be EnergyShipping, and `classify`
+        reads the industry of EVERY Financial Services name for the FIN-2/FIN-3 split, where an
+        oil or shipping industry reads as FIN-3: a fill there moved a manager-keyword name from
+        FinManager to BalanceSheetFin (N1-N3 check, R1);
+      * the VOTERS are the sibling lines that carry an industry and are EQUITY lines -- the same
+        `_non_canonical_tag` filter the sector vote uses, so a bond/preferred/depositary line
+        cannot decide the issuer's category.  A group whose only industry-bearing siblings are
+        non-equity lines keeps them as voters (nothing to protect, as in the sector vote);
+      * EnergyShipping industries are a STRICT MAJORITY of those voters.  One minority oil line
+        does not move the issuer; a tie leaves the industry missing.
+    The pick is the most frequent EnergyShipping industry (ties broken alphabetically).
+
+    ONLY an EnergyShipping industry is ever written.  An earlier draft also copied a unanimous
+    non-EnergyShipping industry; that reached `classify`'s FIN-2/FIN-3 industry rule and could
+    move a Financial survivor between two EXISTING cohorts, which this change promises not to do.
+    The sector skip above closes the same door for an EnergyShipping industry.
+    """
+    from collections import Counter
+    names = names or {}
+    sector_map = sector_map or {}
+    _sector_cohorts = (REIT_SECTOR, MINING_SECTOR, FINANCIAL_SECTOR)
+    groups = {}
+    for m, surv in (member_to_survivor or {}).items():
+        groups.setdefault(surv, []).append(m)
+    out, filled = dict(industry_map), {}
+    for surv, members in groups.items():
+        if _has_industry(out.get(surv)):
+            continue
+        if sector_map.get(surv) in _sector_cohorts:
+            continue
+        sibs = [m for m in members if m != surv and _has_industry(industry_map.get(m))]
+        if not sibs:
+            continue
+        equity = [m for m in sibs if not _non_canonical_tag(m, names.get(m, ''), members)]
+        voters = [industry_map[m] for m in (equity if equity else sibs)]
+        es = [i for i in voters if is_energy_shipping_industry(i)]
+        if 2 * len(es) <= len(voters):
+            continue
+        cnt = Counter(es)
+        pick = sorted(cnt, key=lambda i: (-cnt[i], i))[0]
+        out[surv] = pick
+        filled[surv] = pick
+    return out, filled
+
+
 #  --- THE SECTOR MAP IN THIS REPO IS NOT THE ONE THE RUNS USE.  READ THIS BEFORE MEASURING
 #  --- ANYTHING SECTOR-RELATED OFFLINE.  (2026-08-10) --------------------------------------
 #  `sectorsdic_fmp.pickle` is .gitignore'd and REBUILT BY THE RUN, so the copy sitting in a
@@ -1410,6 +1588,48 @@ def _load_industry_map(industry_pickle=None):
         return {}
     d = pd.read_pickle(path)
     return dict(d) if isinstance(d, dict) else {}
+
+
+#  WHAT A CARVE ABORT ACTUALLY DOES, AND WHAT THE OPERATOR DOES NEXT (fixes check N1, 2026-12-20).
+#  `partition_universe` raising does NOT stop the run: its one live caller (postBo) catches it and
+#  ships the legacy un-carved, un-deduped top 100 under a loud banner.  It fires AFTER the fetch,
+#  and by then Sbocker has already saved the fetched panel, so nothing has to be fetched again.
+#  These lines go on every map-abort banner so the unattended run's log says so.
+MAP_ABORT_REPLAY_HINT = (
+    "!!! THE RUN CONTINUES: the list it ships is the legacy one, with NO categories and NO",
+    "!!!   duplicate removal. Do not use that list.",
+    "!!! ON A LIVE FETCH RUN NOTHING NEEDS RE-FETCHING: the fetched panel is already saved",
+    "!!!   (Bometric_*.pickle, unless the run used -savebometric 0). Rebuild the maps with",
+    "!!!   -force_rebuild_maps or findAllSectors.findAllSectorsViaProfile, then re-run with",
+    "!!!   -loadbometric on that pickle.",
+)
+
+
+def prefetch_map_problem(sector_pickle='sectorsdic_fmp.pickle', industry_pickle=None):
+    """None when both carve maps are present and non-empty, else a one-line reason.
+
+    For Sbocker to call BEFORE the long fetch (fixes check N1).  The carve aborts on an empty
+    sector or industry map, but only after the fetch, and the run then ships the un-carved
+    fallback.  The maps are known before the first fundamentals call, so a missing one is
+    refused there instead, where stopping costs nothing.  Coverage is NOT judged here: that
+    needs the scored pool and stays with `partition_universe`.
+    """
+    missing = []
+    try:
+        if not _load_sector_map(sector_pickle):
+            missing.append('sector map (sectorsdic_fmp.pickle)')
+    except Exception as e:
+        missing.append('sector map (unreadable: %s)' % type(e).__name__)
+    try:
+        if not _load_industry_map(industry_pickle):
+            missing.append('industry map (industrydic_fmp_*.pickle)')
+    except Exception as e:
+        missing.append('industry map (unreadable: %s)' % type(e).__name__)
+    if not missing:
+        return None
+    return ('carve map(s) empty or absent: %s. Without them the categories (REIT, Mining, '
+            'financials, Energy & Shipping) cannot be carved out of the general list.'
+            % ' and '.join(missing))
 
 
 def _load_isin_map(isin_pickle=None):
@@ -1683,14 +1903,17 @@ def _is_fin_manager(name):
 
 def classify(symbols, sector_map, fund, names, industry_map=None):
     """Return (label_series, reason_series) over `symbols`. label in
-    {'general','REIT','Mining','InvestmentVehicle','FinManager','BalanceSheetFin'}.
+    {'general','REIT','Mining','InvestmentVehicle','FinManager','BalanceSheetFin',
+    'EnergyShipping'}.
 
     REIT / Mining by sector. Within Financial Services, LAYERED:
       1. FIN-1 vehicle  (fingerprint + name -- BEFORE industry, which cannot tell
          a BDC/CEF from a manager);
       2. FIN-2 vs FIN-3 by INDUSTRY (the primary, clean signal);
       3. fallback to the name-keyword rule where industry is missing;
-      4. FIN2_MANAGER_OVERRIDE applied LAST -- the final say / safety net."""
+      4. FIN2_MANAGER_OVERRIDE applied LAST -- the final say / safety net.
+    Then, on whatever is still 'general': EnergyShipping by INDUSTRY (Marine Shipping, any
+    '* Oil & Gas *' industry -- owner, 2026-12-20)."""
     industry_map = industry_map or {}
     labels, reasons = {}, {}
     for s in symbols:
@@ -1721,6 +1944,12 @@ def classify(symbols, sector_map, fund, names, industry_map=None):
             # 4. manual override LAST -- wins over industry
             if s in FIN2_MANAGER_OVERRIDE:
                 label, reason = FIN2_MANAGER, 'manager-override'
+        # 5. EnergyShipping (2026-12-20) -- only a name every rule above left in 'general', so
+        #    the five existing cohorts cannot move.  By industry; no industry -> stays general
+        #    (the module's unmapped-name convention; partition_universe names the Energy-sector
+        #    ones it could not resolve).
+        if label == 'general' and is_energy_shipping_industry(industry_map.get(s)):
+            label, reason = ENERGY_SHIPPING, 'industry:' + str(industry_map.get(s))
         labels[s] = label
         reasons[s] = reason
     return pd.Series(labels), pd.Series(reasons)
@@ -3925,7 +4154,7 @@ def partition_universe(BoScore_df, cdx_df, tickers_df,
 
     Returns dict:
       general      : BoScore_df rows for the general pool (size-floored, sorted)
-      cohorts      : {'REIT','Mining','InvestmentVehicle'} -> BoScore_df rows
+      cohorts      : {label: BoScore_df rows} for every label in SIDE_COHORTS
                      (each size-floored, sorted; ready to .head(cohort_head))
       labels       : Series symbol -> cohort label (pre-floor, full universe)
       diagnostics  : counts + the investment-vehicle caught set (with reasons)
@@ -3950,6 +4179,7 @@ def partition_universe(BoScore_df, cdx_df, tickers_df,
                   "!!! into the general pool. Refusing to ship a silently half-carved   !!!\n"
                   "!!! general pool -- aborting the carve so the fallback is LOUD.       !!!\n"
                   "!!! " + msg + "\n"
+                  + "\n".join(MAP_ABORT_REPLAY_HINT) + "\n"
                   + "!" * 78 + "\n")
         print(banner, file=sys.stderr, flush=True)
         print(banner, flush=True)
@@ -4022,9 +4252,12 @@ def partition_universe(BoScore_df, cdx_df, tickers_df,
                 % len(_out_of_scope),
                 '!!!   pool %d   in coverage scope %d   OUT of scope %d'
                 % (len(_pool_all), len(_pool), len(_out_of_scope)),
-                '!!! The out-of-scope names are NOT excluded: they are carved with NO sector,',
-                '!!! so every one of them falls to the GENERAL pool. Dead miners and dead',
-                '!!! REITs are therefore IN this general pool. It is NOT sector-clean, and any',
+                '!!! The out-of-scope names are NOT excluded from the pool. Those with no',
+                '!!! sector fall to the GENERAL pool, so sectorless dead miners and REITs are',
+                '!!! IN it. Worse for EnergyShipping: almost no dead name has an INDUSTRY',
+                '!!! (14 of 7,194 in the registry), so nearly every dead oil/gas and shipping',
+                '!!! name stays general even when it has a sector. The backtest CANNOT measure',
+                '!!! the EnergyShipping carve. This pool is NOT sector-clean, and any',
                 '!!! cohort count taken off it is UNDERSTATED by that leak.',
                 '!!! This is a deliberate, known bias accepted in place of a hard refusal (a',
                 '!!! refusing stage produces nothing). Do NOT read this pool as the live',
@@ -4084,18 +4317,28 @@ def partition_universe(BoScore_df, cdx_df, tickers_df,
 
     industry_map = _load_industry_map(industry_pickle)
     if not industry_map:
-        # DEGRADES SAFELY: FIN-2/FIN-3 falls back to the (weak) name-keyword rule. This
-        # does NOT leak miners/REITs into the general pool, so PROCEED -- but make the
-        # degradation unmistakable (loud warning on BOTH streams), never silent.
-        wbanner = ("\n" + "!" * 78 + "\n"
-                   "!!! CARVE-OUT WARNING -- INDUSTRY MAP MISSING/EMPTY !!!\n"
-                   "!!! FIN-2 (managers) vs FIN-3 (banks/insurers) split DEGRADED to the !!!\n"
-                   "!!! weak name-keyword rule; financial sub-cohorts may be mislabeled. !!!\n"
-                   "!!! General-pool integrity is UNAFFECTED (no miner/REIT leak) so the !!!\n"
-                   "!!! run PROCEEDS. Provide industrydic_fmp_*.pickle in the run CWD.    !!!\n"
-                   + "!" * 78 + "\n")
-        print(wbanner, file=sys.stderr, flush=True)
-        print(wbanner, flush=True)
+        # CATASTROPHIC SINCE 2026-12-20 (review F1), SAME TREATMENT AS THE SECTOR MAP.  This
+        # used to "degrade safely" -- only the FIN-2/FIN-3 split fell back to name keywords --
+        # and its banner said the general pool was unaffected.  That stopped being true when
+        # EnergyShipping arrived: it is decided by industry ALONE, so an empty map empties the
+        # cohort and every oil/gas and shipping name (96 on the 2026-12-15 panel) goes back
+        # INTO the general list and its top 20, under a banner saying all is well.  Refuse,
+        # so the postBo guard ships its LOUD un-carved fallback instead of a quietly wrong
+        # top 20.
+        msg = ("carveOut: industry map empty/absent (looked for industrydic_fmp_*.pickle in "
+               "the repo root and CWD %s). Without it oil/gas and shipping names cannot be "
+               "carved out and would sit IN the general list." % os.getcwd())
+        banner = "\n".join([
+            "", "!" * 78,
+            "!!! CARVE-OUT ABORTED -- INDUSTRY MAP MISSING/EMPTY !!!",
+            "!!! EnergyShipping is carved by INDUSTRY: with no map every oil/gas and",
+            "!!! shipping name would be IN the general list and its top 20, and the",
+            "!!! FIN-2/FIN-3 split would fall back to name keywords. Refusing to ship",
+            "!!! that general pool -- aborting the carve so the fallback is LOUD.",
+            "!!! " + msg] + list(MAP_ABORT_REPLAY_HINT) + ["!" * 78, ""])
+        print(banner, file=sys.stderr, flush=True)
+        print(banner, flush=True)
+        raise RuntimeError(msg)
 
     names = {}
     cols = getattr(tickers_df, 'columns', [])
@@ -4245,7 +4488,21 @@ def partition_universe(BoScore_df, cdx_df, tickers_df,
         bs = bs[bs['source'].isin(ded['survivors'])].reset_index(drop=True)
         symbols = list(bs['source'])
         sector_map = {**sector_map, **ded['sector_override']}   # propagated sectors win
+        #  INDUSTRY TRAVELS WITH THE ISSUER TOO (review F2, 2026-12-20).  EnergyShipping is
+        #  decided by industry, so a survivor line with no industry entry whose sibling line is
+        #  'Marine Shipping' would otherwise stay general -- the cross-listing leak the sector
+        #  propagation above closes, re-opened for this cohort.  Only a MISSING survivor
+        #  industry is filled, only with an EnergyShipping industry, and only when the
+        #  issuer's EQUITY sibling lines say so by majority (see the function).
+        industry_map, _ind_filled = propagate_industry_to_survivors(
+            industry_map, ded['member_to_survivor'], names, sector_map)
         dedup_diag = ded['diagnostics']
+        dedup_diag['industry_filled'] = _ind_filled
+        if _ind_filled:
+            print('carveOut dedup: filled a missing survivor industry from sibling lines for '
+                  '%d issuer(s): %s' % (len(_ind_filled), ', '.join(
+                      '%s<-%s' % (s, i) for s, i in sorted(_ind_filled.items())[:20])),
+                  flush=True)
         print("carveOut dedup: %d lines -> %d issuers (collapsed %d)"
               % (dedup_diag['n_lines_in'], dedup_diag['n_issuers_out'],
                  dedup_diag['n_collapsed']), flush=True)
@@ -4310,6 +4567,53 @@ def partition_universe(BoScore_df, cdx_df, tickers_df,
     # industry coverage over the (deduped) working universe
     _ind_cov = sum(1 for s in symbols
                    if industry_map.get(s) and industry_map.get(s) not in _UNKNOWN_SECTORS)
+
+    # --- INDUSTRY-COVERAGE GUARD (review F1/F2, 2026-12-20) ---------------------------------
+    # Measured over the names whose placement the industry map DECIDES: those labelled 'general'
+    # or EnergyShipping, inside `coverage_scope` (the dead registry names the scope excludes have
+    # no profile at all; see the sector guard).  Post-dedup, pre-floor, so the count is the
+    # universe the carve actually split.  Thresholds and the reasoning for them sit beside
+    # INDUSTRY_COVERAGE_ABORT_BELOW.  Printed EVERY run, abort/warn as for the sector map.
+    _ind_scope = None if coverage_scope is None else set(coverage_scope)
+    _gen_elig = [s for s in symbols if isinstance(s, str)
+                 and labels.get(s, 'general') in ('general', ENERGY_SHIPPING)
+                 and (_ind_scope is None or s in _ind_scope)]
+    _gen_elig_cov = sum(1 for s in _gen_elig if _has_industry(industry_map.get(s)))
+    _ifrac = (_gen_elig_cov / len(_gen_elig)) if _gen_elig else 1.0
+    _iline = ('%d of %d general-eligible name(s) have an industry (%.1f%%); healthy runs '
+              'measure ~%.0f%%%s' % (_gen_elig_cov, len(_gen_elig), 100 * _ifrac,
+                                     100 * INDUSTRY_COVERAGE_HEALTHY_REF,
+                                     '' if _ind_scope is None else ' [SCOPED to coverage_scope]'))
+    if _gen_elig and _ifrac < INDUSTRY_COVERAGE_ABORT_BELOW:
+        msg = ('carveOut: industry map covers only %s. Oil/gas and shipping names without an '
+               'industry cannot be carved out and would sit IN the general list; the map on '
+               'disk is almost certainly stale or built from a smaller universe.' % _iline)
+        bang = '!' * 78
+        banner = '\n'.join([
+            '', bang,
+            '!!! CARVE-OUT ABORTED -- INDUSTRY MAP DOES NOT COVER THIS POOL !!!',
+            '!!!   ' + _iline,
+            '!!! Every uncovered oil/gas or shipping name would be IN the general list and',
+            '!!! its top 20 while the output still LOOKS carved. Refusing to proceed.',
+            '!!! Rebuild industrydic_fmp_*.pickle from a full universe (findAllSectors).',
+            '!!! ' + msg] + list(MAP_ABORT_REPLAY_HINT) + [bang, ''])
+        print(banner, file=sys.stderr, flush=True)
+        print(banner, flush=True)
+        raise RuntimeError(msg)
+    if _gen_elig and _ifrac < INDUSTRY_COVERAGE_WARN_BELOW:
+        bang = '!' * 78
+        wbanner = '\n'.join([
+            '', bang,
+            '!!! CARVE-OUT WARNING -- THIN INDUSTRY-MAP COVERAGE !!!',
+            '!!!   ' + _iline,
+            '!!! Uncovered oil/gas and shipping names CANNOT be carved: they are IN the',
+            '!!! general list. Run PROCEEDS -- treat the EnergyShipping count as understated',
+            '!!! and the general top 20 as possibly holding such names. Rebuild the map.',
+            bang, ''])
+        print(wbanner, file=sys.stderr, flush=True)
+        print(wbanner, flush=True)
+    else:
+        print('CARVE-OUT industry-map coverage: %s.' % _iline, flush=True)
 
     # --- market-cap floor, applied in USD; keep unknown-mcap names ------------------
     # mcap_floor is a USD figure ($25M) but cdx_df['marketCap'] is in each company's
@@ -4488,8 +4792,25 @@ def partition_universe(BoScore_df, cdx_df, tickers_df,
 
     general = bs_floored[bs_floored['carve_label'] == 'general'].reset_index(drop=True)
     cohorts = {}
-    for lab in ('REIT', 'Mining', FIN1_VEHICLE, FIN2_MANAGER, FIN3_BALSHEET):
+    for lab in SIDE_COHORTS:
         cohorts[lab] = bs_floored[bs_floored['carve_label'] == lab].reset_index(drop=True)
+
+    #  ENERGY / INDUSTRIALS NAMES THE INDUSTRY MAP COULD NOT RESOLVE (EnergyShipping, 2026-12-20;
+    #  widened to 'Industrials' by review F2).  They stay 'general' by the module's unmapped-name
+    #  convention -- but an oil/gas name ('Energy') or a shipper ('Industrials') with a missing
+    #  industry would then sit in the general pool, which is exactly what the ruling removes, so
+    #  the population is NAMED here rather than left to be inferred.  Coal / uranium / airline
+    #  names WITH an industry are not in it: they were resolved, and they are general by ruling.
+    _es_unresolved = sorted(
+        s for s in general['source']
+        if sector_map.get(s) in ENERGY_SHIPPING_SECTORS
+        and not _has_industry(industry_map.get(s)))
+    print('carveOut EnergyShipping: %d name(s) carved by industry (post-floor); %d general-pool '
+          "name(s) in the 'Energy'/'Industrials' sectors have NO industry and stay general%s"
+          % (len(cohorts[ENERGY_SHIPPING]), len(_es_unresolved),
+             (': ' + ', '.join(_es_unresolved[:40])
+              + ('' if len(_es_unresolved) <= 40 else ' ...')) if _es_unresolved else ''),
+          flush=True)
 
     # Financial-Services sub-cohort caught sets: FULL pre-floor detection with a
     # `below_floor` flag so each diagnostic reconciles to its post-floor cohort count.
@@ -4510,6 +4831,13 @@ def partition_universe(BoScore_df, cdx_df, tickers_df,
         'n_InvestmentVehicle_prefloor': int(len(veh)),                     # FIN-1 all caught (pre-floor)
         'n_FinManager': len(cohorts[FIN2_MANAGER]),                        # FIN-2 post-floor
         'n_BalanceSheetFin': len(cohorts[FIN3_BALSHEET]),                  # FIN-3 post-floor
+        'n_EnergyShipping': len(cohorts[ENERGY_SHIPPING]),                 # 2026-12-20, post-floor
+        #  general-pool names in the 'Energy'/'Industrials' sectors with no industry entry --
+        #  unresolvable, so they stay general (see the print above).  [] on the 2026-12-15 panel.
+        'energyshipping_unresolved': _es_unresolved,
+        #  INDUSTRY-COVERAGE PROVENANCE (review F1/F2, 2026-12-20): what the industry guard
+        #  measured -- (general-eligible names with an industry, general-eligible names), in scope.
+        'industry_coverage_general': (_gen_elig_cov, len(_gen_elig)),
         'n_below_floor': n_below,
         'n_unknown_mcap': n_unknown_mcap,
         'mcap_floor': mcap_floor,
@@ -4542,6 +4870,7 @@ def partition_universe(BoScore_df, cdx_df, tickers_df,
         'vehicle_caught': veh,             # FIN-1 pre-floor; `below_floor` reconciles to post-floor
         'finmanager_caught': _caught(FIN2_MANAGER),
         'balancesheet_caught': _caught(FIN3_BALSHEET),
+        'energyshipping_caught': _caught(ENERGY_SHIPPING),
         'dedup': dedup_diag,     # None if dedup disabled; else {n_lines_in,n_issuers_out,n_collapsed,report,...}
     }
     return {'general': general, 'cohorts': cohorts, 'labels': bs.set_index('source')['carve_label'],
