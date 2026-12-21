@@ -642,6 +642,20 @@ def rpy_for_source(source):
     return v if v in (2, 4) else 4
 
 
+def three_years_back(values, rpy):
+    """The value three years behind the newest in a NEWEST-FIRST series, or None when the series
+    is shorter than three years (callers: the Section H dilution and margin-erosion flags).
+
+    `values` is newest-first with gaps already dropped; `rpy` is the filer's rows per year, so a
+    semi-annual filer is read 6 rows back and a quarterly one 12.  None, never the oldest row:
+    a flag labelled "3y" must not fire on a longer or a shorter span.
+    """
+    lag = 3 * int(rpy)
+    if len(values) <= lag:
+        return None
+    return values[lag]
+
+
 _RPY_BLIND_DEFAULTS = 0     # calls that had to guess quarterly (see below)
 
 
@@ -2790,7 +2804,10 @@ class PresentationBuilder:
         dilution = False
         if 'weightedAverageShsOut' in cdx.columns:
             sh = cdx['weightedAverageShsOut'].dropna().values   # newest-first
-            if len(sh) >= 12 and sh[-1] > 0 and (sh[0] / sh[-1] - 1) > 0.10:
+            #  FIX 2026-12-21 (review F1): was `sh[-1]`, the oldest row of the whole history --
+            #  the same defect as Section H, on the same page.  Both now read three years back.
+            sh_3y = three_years_back(sh, _rpy)
+            if sh_3y is not None and sh_3y > 0 and (sh[0] / sh_3y - 1) > 0.10:
                 dilution = True
 
         # ---- Y2 low-confidence guards ----
@@ -3806,10 +3823,15 @@ class PresentationBuilder:
         if not np.isnan(safe_float(net_debt_ebitda)) and safe_float(net_debt_ebitda) > 4:
             flags.append(('AMBER', 'High Leverage (ND/EBITDA>4x, annual)'))
 
-        # Dilution check (shares rising 3y)
-        shares = cdx['weightedAverageShsOut'].dropna().values
-        if len(shares) >= 12:
-            oldest = shares[-1]
+        # Dilution check (shares rising 3y).  FIX 2026-12-21: the comparison row was `shares[-1]`,
+        # the OLDEST row of the whole history, so a 15-year panel was tested over 15 years under a
+        # "3y" label (146 names fired on the 2018-2022 backtest top 100s against 45 measured over
+        # 3 years).  `three_years_back` picks the row 3 x rows-per-year behind the newest.
+        #  Column guard (re-check N2): a frame without the column gives no flag, not a crash.
+        shares = (cdx['weightedAverageShsOut'].dropna().values
+                  if 'weightedAverageShsOut' in cdx.columns else np.array([]))
+        oldest = three_years_back(shares, rpy_for_source(ticker))
+        if oldest is not None:
             newest = shares[0]
             if oldest > 0 and (newest / oldest - 1) > 0.1:
                 flags.append(('RED', 'Dilution (shares +10% in 3y)'))
@@ -3820,9 +3842,10 @@ class PresentationBuilder:
             flags.append(('AMBER', 'Cash vs Earnings (IQ<0.7)'))
 
         # Margin erosion (3y decline)
-        gm = cdx['grossProfitMargin'].dropna().values
-        if len(gm) >= 12:
-            old_gm = gm[-1]
+        gm = (cdx['grossProfitMargin'].dropna().values
+              if 'grossProfitMargin' in cdx.columns else np.array([]))
+        old_gm = three_years_back(gm, rpy_for_source(ticker))   # same fix as the dilution check
+        if old_gm is not None:
             new_gm = gm[0]
             if not np.isnan(old_gm) and not np.isnan(new_gm) and new_gm < old_gm - 0.05:
                 flags.append(('AMBER', 'Margin Erosion (GM down 3y)'))
