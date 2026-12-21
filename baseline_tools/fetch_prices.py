@@ -89,13 +89,22 @@ USAGE (run manually by the CEO)
   # costs NO extra calls -- the bulk call still returns the whole universe):
   python baseline_tools/fetch_prices.py ... --symbols-file top_symbols.txt
 
+  # Year-end window mode (opt-in): last 4 weekdays before every Dec 31, per-symbol latest
+  # price, into a NEW file; strict on 429/errors, >= 11 s between calls.  See
+  # `run_year_ends`.  Preview with --dry-run (no calls):
+  python baseline_tools/fetch_prices.py --api-key-file fmpAPIkey.txt \
+      --year-ends 2018,2019,2020,2021,2022,2023,2024,2025 \
+      --out baseline_tools/price_data_yearend/real_prices_ye2018_2025.csv --dry-run
+
 The same invocation works on either machine. On the work machine keep to the
 bulk endpoint and the baseline date set (single-digit call count).
 """
 
 import argparse
 import csv
+import math
 import os
+import re
 import sys
 import time
 from datetime import datetime, timedelta
@@ -171,6 +180,19 @@ SHORT_BODY_MEDIAN_FRACTION = 0.5
 def read_api_key(path):
     with open(path, "r") as f:
         return f.read().strip()
+
+
+_APIKEY_RE = re.compile(r"apikey=[^&\s\"']+", re.IGNORECASE)
+
+
+def scrub_key(text, api_key=None):
+    """Strip any `apikey=...` query parameter AND any literal occurrence of the key from
+    `text`.  Same rule as `pipeline_analysis._scrub`; repeated here rather than imported
+    because this script must stay runnable on its own (pipeline_analysis pulls pandas)."""
+    s = _APIKEY_RE.sub("apikey=***", str(text))
+    if api_key:
+        s = s.replace(api_key, "***")
+    return s
 
 
 def nearest_weekday_on_or_before(d):
@@ -347,7 +369,10 @@ def run_bulk(api_key, anchors, max_lookback, symbols_filter, out_path):
             try:
                 rows = fetch_bulk_for_date(api_key, date_str)
             except requests.RequestException as e:
-                print(f"    request error: {e}", flush=True)
+                #  SCRUBBED (2026-12-21): `raise_for_status` puts the full URL -- apikey and
+                #  all -- into the exception text, so the bare `{e}` printed the key on every
+                #  429/5xx.  Only the message is masked; the step-back is unchanged.
+                print(f"    request error: {scrub_key(e, api_key)}", flush=True)
                 rows = []
             n_payload = len(rows)
             if not body_is_acceptable(n_payload):
@@ -409,22 +434,436 @@ def run_bulk(api_key, anchors, max_lookback, symbols_filter, out_path):
     return call_count, written, refused
 
 
+#  ==========================================================================
+#  YEAR-END WINDOW MODE  (opt-in via --year-ends; added 2026-12-21)
+#  ==========================================================================
+#
+#  WHY.  `run_bulk` asks for Dec 31 and stops at the first full body.  Korea, Germany,
+#  Sweden and Oslo are closed on Dec 31, and the bulk endpoint returns a venue's rows only
+#  for a day that venue traded -- so a full (US-heavy) Dec 31 body is accepted and those
+#  venues are simply absent at 2018/2019/2021/2024.  The step-back is a GLOBAL test and
+#  cannot see a missing venue.
+#
+#  WHAT THIS MODE DOES INSTEAD.  For each year-end it fetches the last N weekdays on or
+#  before Dec 31 (one bulk call each) and keeps, PER SYMBOL, the row with the latest date
+#  that has a usable adjClose.  Output schema is the existing one:
+#      date_requested = the year-end anchor (nearest weekday on/before Dec 31 -- the same
+#                       strings as returns_core.DEFAULT_ANCHORS),
+#      date_actual    = the day THIS symbol's price is from.
+#  Every reader keys its anchor selection on `date_requested` and uses `date_actual` only as
+#  the fill-layer date, so no new column and no sidecar is needed.  One row per
+#  (anchor, symbol).
+#
+#  DIFFERENCES FROM run_bulk, all deliberate:
+#    * a 429, any non-200, a network error, an unparseable body, or a body below
+#      MIN_PAYLOAD_ROWS is an ERROR, never an empty day: the same date is retried after a
+#      wait, a bounded number of times, then the run ABORTS and writes nothing.  Every date
+#      in the window is a NYSE trading day for 2018-2025, so a short body there is a fault,
+#      not a holiday.
+#    * the deferred median test is NOT applied: a Boxing-Day body (Europe/Canada shut) is
+#      legitimately well under half a normal body, and refusing it would abort good runs.
+#      The per-suffix coverage table printed at the end is the check that replaces it.
+#    * only adjClose (and its key variants) counts as a price -- never `close`, which is
+#      unadjusted and would mix bases inside one return.
+#    * at least `min_interval` seconds (CLI floor 11) between ANY two calls -- the endpoint
+#      allows one call per 10 seconds.
+#    * the output is written once, at the end, via a temp file + rename, and an existing
+#      file is never overwritten without --force.
+
+#  Venues the end-of-run coverage table always shows (the thin ones first).  "" = no suffix.
+COVERAGE_SUFFIXES = (".KS", ".KQ", ".DE", ".ST", ".OL", ".L", ".PA", ".TO", "")
+YEAR_END_MIN_INTERVAL = 11.0
+YEAR_END_DEFAULT_WINDOW = 4
+YEAR_END_DEFAULT_RETRIES = 3
+YEAR_END_DEFAULT_RETRY_WAIT = 60.0
+
+
+class BulkFetchError(Exception):
+    """A bulk response that is not a usable day's body.  Message is already key-scrubbed."""
+
+
+class YearEndAbort(Exception):
+    """The year-end run cannot complete; nothing has been (or will be) written."""
+
+
+def year_end_anchor(year):
+    """The anchor string readers use for `year`: nearest weekday on or before Dec 31."""
+    return nearest_weekday_on_or_before(datetime(year, 12, 31)).date()
+
+
+def year_end_window(year, n_weekdays):
+    """The last `n_weekdays` weekdays on or before Dec 31 of `year`, NEWEST first.
+    2018, 4 -> [2018-12-31, 2018-12-28, 2018-12-27, 2018-12-26]."""
+    if n_weekdays < 1:
+        raise ValueError("window must be at least 1 weekday")
+    out = []
+    d = datetime(year, 12, 31).date()
+    while len(out) < n_weekdays:
+        if not is_weekend(d):
+            out.append(d)
+        d -= timedelta(days=1)
+    return out
+
+
+def plan_year_ends(years, n_weekdays):
+    """[(anchor_date, [request dates newest first]), ...] in year order."""
+    return [(year_end_anchor(y), year_end_window(y, n_weekdays)) for y in sorted(set(years))]
+
+
+def fetch_bulk_strict(api_key, date_str, timeout=60):
+    """One bulk call; returns parsed rows or raises BulkFetchError.  Unlike
+    `fetch_bulk_for_date`, nothing short of a 200 with a parseable body is returned."""
+    url = f"{BASEURL}v4/batch-request-end-of-day-prices?date={date_str}&apikey={api_key}"
+    try:
+        resp = requests.get(url, timeout=timeout)
+    except requests.RequestException as e:
+        raise BulkFetchError(f"request error: {scrub_key(e, api_key)}") from None
+    if resp.status_code != 200:
+        raise BulkFetchError(f"HTTP {resp.status_code}"
+                             + (" (rate limit)" if resp.status_code == 429 else ""))
+    ctype = resp.headers.get("Content-Type", "")
+    try:
+        if "json" in ctype:
+            data = resp.json()
+            if not isinstance(data, list):
+                raise BulkFetchError("JSON body is not a list of rows: "
+                                     + scrub_key(str(data), api_key)[:200])
+            return data
+        text = resp.text.strip()
+        if not text:
+            return []
+        reader = csv.DictReader(text.splitlines())
+        header = reader.fieldnames or []
+        if "symbol" not in header and "Symbol" not in header:
+            raise BulkFetchError("CSV body has no symbol column: "
+                                 + scrub_key(text, api_key)[:200])
+        return list(reader)
+    except BulkFetchError:
+        raise
+    except Exception as e:  # unparseable body of any kind
+        raise BulkFetchError(f"unparseable body ({type(e).__name__}): "
+                             + scrub_key(e, api_key)) from None
+
+
+def _usable_adj_close(row):
+    """The adjClose string if it is a finite positive number, else None.  `close` is NOT a
+    fallback here (see the mode notes)."""
+    adj = row.get("adjClose") or row.get("adjclose") or row.get("adj_close")
+    if adj in (None, "", "null"):
+        return None
+    try:
+        v = float(adj)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(v) or v <= 0:
+        return None
+    return str(adj)
+
+
+def _suffix(sym):
+    """'.KS' for '005930.KS', '' for 'AAPL'."""
+    return "." + sym.rsplit(".", 1)[1] if "." in sym else ""
+
+
+def run_year_ends(api_key, years, n_weekdays, symbols_filter, out_path, *, force=False,
+                  min_interval=YEAR_END_MIN_INTERVAL, max_retries=YEAR_END_DEFAULT_RETRIES,
+                  retry_wait=YEAR_END_DEFAULT_RETRY_WAIT, sleep=None, fetch=None, log=print):
+    """Fetch every year-end window, merge per symbol, write ONE file at the end.
+
+    Returns a summary dict.  Raises YearEndAbort (nothing written) if the output exists
+    without `force`, or if any date stays unusable after `max_retries` retries.
+    `sleep`/`fetch` default to time.sleep / fetch_bulk_strict, looked up at call time so a
+    test can replace them.
+    """
+    sleep = time.sleep if sleep is None else sleep
+    fetch = fetch_bulk_strict if fetch is None else fetch
+    if os.path.exists(out_path) and not force:
+        raise YearEndAbort(f"output {out_path} already exists -- refusing to overwrite "
+                           "(pass --force to replace it)")
+    plan = plan_year_ends(years, n_weekdays)
+    calls = 0
+    results = []   # [{anchor, best: {sym: (date_actual, adj)}, bodies: {date: n}}]
+    for anchor, dates in plan:
+        best = {}
+        bodies = {}
+        lo = dates[-1]
+        for d in dates:
+            date_str = d.strftime("%Y-%m-%d")
+            last_err = None
+            rows = None
+            for attempt in range(max_retries + 1):
+                if calls > 0:
+                    #  BETWEEN calls, never before the first.  A retry waits the longer
+                    #  of the two so a 429 is not answered at the rate that caused it.
+                    sleep(min_interval if attempt == 0 else max(retry_wait, min_interval))
+                calls += 1
+                log(f"[call {calls}] bulk date={date_str} (year-end {anchor})"
+                    + (f" retry {attempt}/{max_retries}" if attempt else "") + " ...")
+                try:
+                    got = fetch(api_key, date_str)
+                except BulkFetchError as e:
+                    last_err = str(e)
+                    log(f"    ERROR: {last_err}")
+                    continue
+                if not body_is_acceptable(len(got)):
+                    last_err = (f"{len(got)} rows, below the floor {MIN_PAYLOAD_ROWS} "
+                                "(a NYSE trading day cannot be this small)")
+                    log(f"    ERROR: {last_err}")
+                    continue
+                rows = got
+                break
+            if rows is None:
+                raise YearEndAbort(
+                    f"bulk date {date_str} (year-end {anchor}) still unusable after "
+                    f"{max_retries + 1} attempts: {scrub_key(last_err, api_key)}.  "
+                    f"{calls} call(s) made; NO output written.")
+            bodies[date_str] = len(rows)
+            n_off = n_new = 0
+            for row in rows:
+                sym = row.get("symbol") or row.get("Symbol")
+                if not sym:
+                    continue
+                if symbols_filter and sym not in symbols_filter:
+                    continue
+                adj = _usable_adj_close(row)
+                if adj is None:
+                    continue
+                rd = row.get("date") or row.get("Date")
+                if rd:
+                    try:
+                        rd = datetime.strptime(str(rd)[:10], "%Y-%m-%d").date()
+                    except ValueError:
+                        n_off += 1
+                        continue
+                else:
+                    rd = d
+                if rd > d or rd < lo:
+                    #  a row dated outside [window start, requested day] is not a price
+                    #  for this year-end (and after the requested day would be look-ahead)
+                    n_off += 1
+                    continue
+                prev = best.get(sym)
+                if prev is None or rd > prev[0]:
+                    if prev is None:
+                        n_new += 1
+                    best[sym] = (rd, adj)
+            log(f"    OK: {len(rows)} rows; {n_new} symbols first priced here"
+                + (f"; {n_off} rows dated outside the window dropped" if n_off else ""))
+        results.append({"anchor": anchor, "best": best, "bodies": bodies})
+
+    #  ---- write once, atomically.  Re-check: the file may have appeared during the run.
+    if os.path.exists(out_path) and not force:
+        raise YearEndAbort(f"output {out_path} appeared during the run -- refusing to "
+                           "overwrite (pass --force); NO output written")
+    out_dir = os.path.dirname(os.path.abspath(out_path))
+    os.makedirs(out_dir, exist_ok=True)
+    tmp = out_path + ".partial"
+    written = 0
+    try:
+        with open(tmp, "w", newline="") as fout:
+            w = csv.writer(fout)
+            w.writerow(["date_requested", "date_actual", "symbol", "adjClose"])
+            for r in results:
+                a_str = r["anchor"].strftime("%Y-%m-%d")
+                for sym in sorted(r["best"]):
+                    rd, adj = r["best"][sym]
+                    w.writerow([a_str, rd.strftime("%Y-%m-%d"), sym, adj])
+                    written += 1
+        os.replace(tmp, out_path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+    summary = []
+    for r in results:
+        cov = {s: 0 for s in COVERAGE_SUFFIXES}
+        other = 0
+        by_date = {}
+        for sym, (rd, _adj) in r["best"].items():
+            sfx = _suffix(sym)
+            if sfx in cov:
+                cov[sfx] += 1
+            else:
+                other += 1
+            k = rd.strftime("%Y-%m-%d")
+            by_date[k] = by_date.get(k, 0) + 1
+        summary.append({"anchor": r["anchor"], "kept": len(r["best"]), "coverage": cov,
+                        "other": other, "by_date": by_date, "bodies": r["bodies"]})
+    return {"calls": calls, "written": written, "out_path": out_path, "per_year": summary}
+
+
+def print_year_end_summary(res, log=print):
+    log("=" * 72)
+    log(f"DONE. TOTAL API CALLS MADE: {res['calls']}")
+    log(f"Rows written: {res['written']} -> {res['out_path']}")
+    log("Rows kept per year-end (and the day each symbol's price is from):")
+    for s in res["per_year"]:
+        dates = ", ".join(f"{k}:{v}" for k, v in sorted(s["by_date"].items(), reverse=True))
+        log(f"  {s['anchor']}  kept {s['kept']:>6}   [{dates}]")
+    hdr = ["year-end"] + [x if x else "no-sfx" for x in COVERAGE_SUFFIXES] + ["other"]
+    log("Coverage per exchange suffix (symbols priced at the year-end):")
+    log("  " + "".join(f"{h:>10}" for h in hdr))
+    for s in res["per_year"]:
+        cells = [str(s["anchor"])] + [str(s["coverage"][x]) for x in COVERAGE_SUFFIXES] \
+            + [str(s["other"])]
+        log("  " + "".join(f"{c:>10}" for c in cells))
+    log("=" * 72)
+
+
+def year_end_dry_run(years, n_weekdays, out_path, min_interval, max_retries, log=print):
+    """Print exactly what would be requested.  Makes NO call and does not read the key."""
+    plan = plan_year_ends(years, n_weekdays)
+    n = sum(len(ds) for _a, ds in plan)
+    log("DRY RUN -- no API call is made.")
+    for anchor, ds in plan:
+        log(f"  year-end {anchor}: " + ", ".join(d.isoformat() for d in ds))
+    log(f"Calls if every date succeeds first time: {n}  "
+        f"(at most {n * (1 + max_retries)} with {max_retries} retries per date)")
+    log(f"Minimum wall time from spacing alone: {(n - 1) * min_interval:.0f} s")
+    if os.path.exists(out_path):
+        log(f"NOTE: {out_path} exists -- a real run would REFUSE unless --force is given.")
+    else:
+        log(f"Output would be written to: {out_path}")
+    return n
+
+
+def _main_year_ends(ap, args):
+    """CLI for --year-ends.  Exit 0 = file written; 4 = aborted, nothing written."""
+    clash = [f for f, v in (("--buy-years", args.buy_years),
+                            ("--hold-months", args.hold_months),
+                            ("--max-lookback", args.max_lookback)) if v is not None]
+    if clash:
+        ap.error(f"{', '.join(clash)} cannot be combined with --year-ends")
+    if args.endpoint != "bulk":
+        ap.error("--year-ends uses the bulk endpoint only")
+    if not args.out:
+        ap.error("--year-ends requires an explicit --out (a NEW file; existing grids stay "
+                 "untouched so earlier backtests remain reproducible)")
+    try:
+        years = [int(y) for y in args.year_ends.split(",") if y.strip()]
+    except ValueError:
+        ap.error(f"--year-ends must be comma-separated years, got {args.year_ends!r}")
+    if not years:
+        ap.error("--year-ends is empty")
+    window = YEAR_END_DEFAULT_WINDOW if args.window_weekdays is None else args.window_weekdays
+    if window < 1:
+        ap.error("--window-weekdays must be >= 1")
+    interval = YEAR_END_MIN_INTERVAL if args.min_interval is None else args.min_interval
+    if interval < YEAR_END_MIN_INTERVAL:
+        ap.error(f"--min-interval below {YEAR_END_MIN_INTERVAL:g}s is not allowed "
+                 "(endpoint limit is one call per 10 s)")
+    retries = YEAR_END_DEFAULT_RETRIES if args.max_retries is None else args.max_retries
+    if retries < 0:
+        ap.error("--max-retries must be >= 0")
+    retry_wait = (YEAR_END_DEFAULT_RETRY_WAIT if args.retry_wait is None
+                  else args.retry_wait)
+
+    out_path = args.out
+    if "{stamp}" in out_path:
+        out_path = out_path.format(stamp=datetime.now().strftime("%Y%m%d_%H%M%S"))
+
+    if args.dry_run:
+        year_end_dry_run(years, window, out_path, interval, retries,
+                         log=lambda s: print(s, flush=True))
+        return
+    if os.path.exists(out_path) and not args.force:
+        #  checked BEFORE the key is read or any call is made
+        sys.exit(f"REFUSING: {out_path} already exists.  Choose a new --out, or pass "
+                 "--force to replace it.")
+
+    symbols_filter = None
+    if args.symbols_file:
+        with open(args.symbols_file) as f:
+            symbols_filter = {ln.strip() for ln in f if ln.strip()}
+
+    api_key = read_api_key(args.api_key_file)
+    n = sum(len(ds) for _a, ds in plan_year_ends(years, window))
+    print(f"Year-end window mode: {len(set(years))} year-end(s) x {window} weekdays -> "
+          f"{n} nominal calls, >= {interval:g}s apart", flush=True)
+    try:
+        res = run_year_ends(api_key, years, window, symbols_filter, out_path,
+                            force=args.force, min_interval=interval, max_retries=retries,
+                            retry_wait=retry_wait,
+                            log=lambda s: print(scrub_key(s, api_key), flush=True))
+    except YearEndAbort as e:
+        print("=" * 72, flush=True)
+        print(f"ABORTED: {scrub_key(e, api_key)}", flush=True)
+        print("=" * 72, flush=True)
+        sys.exit(4)
+    print_year_end_summary(res, log=lambda s: print(s, flush=True))
+
+
 def main():
     ap = argparse.ArgumentParser(description="Real-price fetch (bulk-by-date).")
     ap.add_argument("--api-key-file", default="fmpAPIkey.txt")
-    ap.add_argument("--buy-years", default="2019,2020,2021",
-                    help="comma-separated buy years (buy date = <y>-12-31)")
-    ap.add_argument("--hold-months", type=int, default=36)
-    ap.add_argument("--max-lookback", type=int, default=4,
-                    help="holiday/weekend fallback: days to step back per anchor")
+    #  Defaults of the anchor-mode flags are None and resolved below, ONLY so that passing
+    #  one of them together with --year-ends can be refused instead of silently ignored.
+    #  The resolved values are the previous defaults, so the default run is unchanged.
+    ap.add_argument("--buy-years", default=None,
+                    help="comma-separated buy years (buy date = <y>-12-31) "
+                         "[default 2019,2020,2021]")
+    ap.add_argument("--hold-months", type=int, default=None, help="[default 36]")
+    ap.add_argument("--max-lookback", type=int, default=None,
+                    help="holiday/weekend fallback: days to step back per anchor "
+                         "[default 4]")
     ap.add_argument("--symbols-file", default=None,
                     help="optional local symbol allow-list (LOCAL filter, no "
                          "extra calls) -- one symbol per line")
-    ap.add_argument("--out", default="baseline_tools/price_data/real_prices.csv")
+    ap.add_argument("--out", default=None,
+                    help="output CSV [default baseline_tools/price_data/real_prices.csv; "
+                         "REQUIRED with --year-ends]")
     ap.add_argument("--endpoint", choices=["bulk", "batch"], default="bulk")
     ap.add_argument("--i-understand-high-volume", action="store_true",
                     help="required to enable the batch (per-symbol) fallback")
+    g = ap.add_argument_group(
+        "year-end window mode (opt-in; activated by --year-ends)",
+        "Fetches the last N weekdays before each Dec 31 and keeps, per symbol, the latest "
+        "usable adjClose -- so venues closed on Dec 31 (Korea, Germany, Sweden, Oslo) are "
+        "priced from the last day they traded.  Any 429 / non-200 / unparseable / short body "
+        "is retried, then the run aborts with exit code 4 and writes NOTHING.")
+    g.add_argument("--year-ends", default=None,
+                   help="comma-separated years, e.g. 2018,2019,...,2025.  Ask for EVERY "
+                        "year-end the backtest needs in ONE run: adjusted closes are "
+                        "re-based each time a dividend is paid, so year-ends from different "
+                        "pulls are on different adjustment bases and returns computed "
+                        "across them are wrong.")
+    g.add_argument("--window-weekdays", type=int, default=None,
+                   help=f"weekdays fetched per year-end, ending on/before Dec 31 "
+                        f"[default {YEAR_END_DEFAULT_WINDOW}; 2018 -> Dec 31,28,27,26]")
+    g.add_argument("--min-interval", type=float, default=None,
+                   help=f"seconds between bulk calls [default and minimum "
+                        f"{YEAR_END_MIN_INTERVAL:g}; endpoint allows 1 call / 10 s]")
+    g.add_argument("--max-retries", type=int, default=None,
+                   help=f"retries per date before aborting [default "
+                        f"{YEAR_END_DEFAULT_RETRIES}]")
+    g.add_argument("--retry-wait", type=float, default=None,
+                   help=f"seconds before a retry [default {YEAR_END_DEFAULT_RETRY_WAIT:g}]")
+    g.add_argument("--force", action="store_true",
+                   help="allow overwriting an existing --out file")
+    g.add_argument("--dry-run", action="store_true",
+                   help="print the dates that would be requested and the call count; "
+                        "make NO call and do not read the key file")
     args = ap.parse_args()
+
+    if args.year_ends is not None:
+        _main_year_ends(ap, args)
+        return
+    year_end_only = [f for f, v in (("--window-weekdays", args.window_weekdays),
+                                    ("--min-interval", args.min_interval),
+                                    ("--max-retries", args.max_retries),
+                                    ("--retry-wait", args.retry_wait),
+                                    ("--force", args.force),
+                                    ("--dry-run", args.dry_run)) if v not in (None, False)]
+    if year_end_only:
+        ap.error(f"{', '.join(year_end_only)} only apply with --year-ends")
+    if args.buy_years is None:
+        args.buy_years = "2019,2020,2021"
+    if args.hold_months is None:
+        args.hold_months = 36
+    if args.max_lookback is None:
+        args.max_lookback = 4
+    if args.out is None:
+        args.out = "baseline_tools/price_data/real_prices.csv"
 
     if args.endpoint == "batch" and not args.i_understand_high_volume:
         sys.exit("REFUSING: --endpoint batch makes ceil(n_symbols/5) calls PER "
