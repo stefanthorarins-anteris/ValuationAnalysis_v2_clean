@@ -86,7 +86,18 @@ SLOAN_TOP_QUINTILE = 0.80  # flag names at/above the 80th pct of Sloan WITHIN sh
 def _load_sector_map(sector_pickle='sectorsdic_fmp.pickle'):
     """symbol -> sector, from the local sector pickle (dict sector -> [symbols]).
     Returns {} if the pickle is absent (the caller then emits a visible warning and
-    the financial exclusion falls back to the API/CSV sector only)."""
+    the financial exclusion falls back to the API/CSV sector only).
+
+    A RELATIVE PATH NOT FOUND IN THE CWD IS RESOLVED AGAINST THE REPO ROOT (fix 2026-12-21),
+    the same rule as `carveOut._resolve_repo_data`.  It used to resolve against the CWD only, so
+    a run started anywhere but the repo root got `{}` SILENTLY here -- and
+    `detectManipulation.contribute_forensic_gap_points` then rated every bank, insurer and REIT
+    forensically valid and charged it up to 4 forensic-gap points for lacking a Beneish score
+    (the review H-2 defect, back by the side door)."""
+    if not os.path.isabs(sector_pickle) and not os.path.exists(sector_pickle):
+        _repo = os.path.join(os.path.dirname(os.path.abspath(__file__)), sector_pickle)
+        if os.path.exists(_repo):
+            sector_pickle = _repo
     if not os.path.exists(sector_pickle):
         return {}
     sectordic = pd.read_pickle(sector_pickle)

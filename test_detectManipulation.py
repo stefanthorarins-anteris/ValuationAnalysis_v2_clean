@@ -1294,6 +1294,42 @@ def test_a_forensically_INVALID_name_is_NOT_charged_for_lacking_a_Beneish_score(
     print("PASS test_a_forensically_INVALID_name_is_NOT_charged_for_lacking_a_Beneish_score")
 
 
+def test_the_DEFAULT_sector_map_does_not_depend_on_the_START_FOLDER():
+    """*** fix 2026-12-21 (flag-filter review, item 7). ***  The default map was resolved
+    against the CWD only, so a run started anywhere but the repo root got `{}` SILENTLY and
+    the gap charge billed every bank, insurer and REIT for lacking a Beneish score.  BEHAVIOURAL:
+    the same real REIT (`FR`, 'Real Estate' in the repo map), charged through the DEFAULT map,
+    from the repo root and from an unrelated folder -- the result must be identical and exempt.
+    The NON-financial control (same fixture, explicit 'Technology') is still charged, so the
+    test cannot pass by charging nobody."""
+    import tempfile
+    repo = os.path.dirname(os.path.abspath(ff.__file__))
+    if not os.path.exists(os.path.join(repo, 'sectorsdic_fmp.pickle')):
+        #  Under pytest this must be REPORTED as skipped, not counted as a pass (re-review).
+        if 'PYTEST_CURRENT_TEST' in os.environ:
+            import pytest
+            pytest.skip('no sectorsdic_fmp.pickle in the repo folder')
+        print("SKIP test_the_DEFAULT_sector_map_does_not_depend_on_the_START_FOLDER (no map)")
+        return
+    rows = [dict(_Q, grossProfitMargin=0.0) for _ in range(12)]
+    df = _build_quarters(rows, 'FR')
+    here = os.getcwd()
+    out = {}
+    try:
+        for label, folder in (('repo', repo), ('elsewhere', tempfile.mkdtemp())):
+            os.chdir(folder)
+            assert ff._load_sector_map().get('FR') == 'Real Estate', label
+            g = dm.contribute_forensic_gap_points(df, ['FR'], ap.PenaltyBook(), verbose=False)
+            out[label] = (float(g['points'].iloc[0]), bool(g['forensically_valid'].iloc[0]))
+    finally:
+        os.chdir(here)
+    assert out['repo'] == out['elsewhere'] == (0.0, False), out
+    g = dm.contribute_forensic_gap_points(df, ['FR'], ap.PenaltyBook(), verbose=False,
+                                          sector_map={'FR': 'Technology'})
+    assert float(g['points'].iloc[0]) > 0
+    print("PASS test_the_DEFAULT_sector_map_does_not_depend_on_the_START_FOLDER")
+
+
 def test_a_partial_failure_commits_NOTHING_to_the_book():
     """*** review L-1. ***  The caller wraps this in one `except` whose banner says the gap
     "cost nothing -- 'charged nothing' here does not mean 'no gaps found'".  If the loop raised
@@ -2250,6 +2286,7 @@ if __name__ == '__main__':
     test_the_gap_is_raised_ONCE_per_run_so_a_name_in_TWO_pools_is_not_charged_TWICE()
     test_the_gap_charge_is_raised_BEFORE_head_100_so_it_cannot_change_MEMBERSHIP()
     test_a_forensically_INVALID_name_is_NOT_charged_for_lacking_a_Beneish_score()
+    test_the_DEFAULT_sector_map_does_not_depend_on_the_START_FOLDER()
     test_a_partial_failure_commits_NOTHING_to_the_book()
     test_no_penalty_book_means_NO_CHARGE_and_no_crash()
     test_P1_a_SENTINEL_zero_DSO_period_does_not_reach_MontierC_DSOinc()
