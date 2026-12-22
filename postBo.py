@@ -850,6 +850,27 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
 
     # --- MAIN ranking + resdic: built first, independent of the cohorts --------
     BoS_dftop100 = general_scores.head(100)
+
+    #  THE FLAG FILTER (CEO, 2026-12-21) -- GENERAL LIST ONLY, AFTER the head(100) cut, NO
+    #  REFILL: a name with a thin history (under 3 years of quarterly / 5 years of half-yearly
+    #  reports) or interest cover (last-year median) below 2.7 is dropped and Stage-2 scores the
+    #  survivors.  See `flag_filter.run_general`: OFF hands back the same frame and writes
+    #  nothing (no CSV, no resdic key); a failure hands back the UNFILTERED frame, loudly, with a
+    #  FILTER_FAILED record -- never a filter that "dropped nobody".
+    _flag_filter_summary = None
+    try:
+        import flag_filter as _ffl
+    except Exception as _ffe:
+        _ffl = None
+        _flag_filter_summary = {'enabled': True,
+                                'failed': 'flag_filter could not be imported (%s: %s)'
+                                          % (type(_ffe).__name__, _ffe)}
+        print('WARNING: FLAG FILTER FAILED (%s) -- the general top-100 is scored UNFILTERED '
+              'this run.' % _flag_filter_summary['failed'], flush=True)
+    if _ffl is not None:
+        BoS_dftop100, _flag_filter_summary = _ffl.run_general(BoS_dftop100, bmdf, cdx_df,
+                                                              pool_label='general')
+
     BoM_dftop100 = bmdf[bmdf['source'].isin(list(BoS_dftop100.source))].reset_index(drop=True)
     cdx_dftop100 = cdx_df[cdx_df['source'].isin(list(BoS_dftop100.source))].reset_index(drop=True)
 
@@ -895,6 +916,10 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
                           #  explained without the CSV and without re-running the veto.
                           'adhoc_penalty': penalty_book.itemised(),
                           'adhoc_penalty_weight': ap.WEIGHT}}
+    if _flag_filter_summary is not None:
+        #  Only when the filter was ON, so an OFF run's saved result is unchanged.  The deck's
+        #  "Flagged out" card and per-name data-gap warnings read this key.
+        resdic['flag_filter'] = _flag_filter_summary
 
     # --- Side-lists: guarded best-effort, AFTER resdic is complete -------------
     # Only runs if the partition succeeded.  Per-cohort try/except so one

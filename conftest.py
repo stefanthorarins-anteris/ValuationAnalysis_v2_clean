@@ -246,6 +246,7 @@ _EVIDENCE_GLOBS = (
     'DollarVolumeFloor_*.csv',
     'ExcludedShareClasses_*.csv',
     'ExclusionList_*.csv',
+    'FlagFilterDrops_*.csv',
     'ForensicFlagsTop*.csv',
     'FxRatesHistorical_*.csv',
     'FxRates_*.csv',

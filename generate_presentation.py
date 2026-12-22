@@ -51,6 +51,7 @@ import logging
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scoringWeights as sw
 import stage2_metrics as sm
+import flag_filter
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(message)s')
@@ -457,6 +458,56 @@ def veto_scope_banner(veto_reports):
             'artifacts.</div></div>')
 
 
+def flag_filter_banner(report):
+    """Run-level "Flagged out" card: the names the flag filter dropped from the general top-100
+    (CEO, 2026-12-21), each with its reason in plain words.  '' when the run carries no filter
+    report -- a filter-OFF run, or a run older than the filter -- so those decks are unchanged.
+
+    NAMED, unlike the veto card: the filter removes a handful of names from the top-100 itself,
+    names a reader may have expected to see, so each is listed.  The data-gap warnings are NOT
+    here -- they belong to names that were kept and are shown on those names' pages."""
+    if not isinstance(report, dict) or not report:
+        return ''
+    if report.get('failed'):
+        return ('<div class="basis-warning"><strong>⚠ FLAG FILTER DID NOT RUN —</strong> the '
+                'general list below was scored UNFILTERED this run: no name was checked for a '
+                'thin history or low interest cover ('
+                + escape(str(report['failed'])) + ').</div>')
+    dropped = [n for n in (report.get('names') or []) if n.get('dropped')]
+    head = ('<div class="industry-counter"><span class="ic-head">Flagged out</span> '
+            f'removed {len(dropped)} of the {report.get("n_in", "?")} general-list names that '
+            'made the stage-1 cut, for a thin history (under 3 years of quarterly or 5 years '
+            'of half-yearly reports) or interest cover (last-year median) below '
+            f'{report.get("interest_cover_min", flag_filter.INTEREST_COVER_MIN)}x. The list '
+            'below is ranked from the rest, with no replacements.')
+    notes = report.get('status_notes') or []
+    if notes:
+        head += ''.join(f' <strong>{escape(str(n))}</strong>' for n in notes)
+    if not dropped:
+        return head + '</div>'
+    items = ''.join(f'<li><strong>{escape(str(n["source"]))}</strong> '
+                    f'(stage-1 #{n["stage1_rank"]}) — {escape(str(n["reasons_plain"]))}</li>'
+                    for n in dropped)
+    return (head + f'<ul class="ic-list">{items}</ul>'
+            '<div class="leg-note">Also in <code>FlagFilterDrops_&lt;date&gt;.csv</code> beside '
+            'this run\'s other artifacts.</div></div>')
+
+
+def flag_filter_warning(report, ticker):
+    """Per-name data-gap warning line for a page, '' when the name has none (or there is no
+    filter report).  A WARNING, not a reason: the name stayed in."""
+    if not isinstance(report, dict):
+        return ''
+    msg = (report.get('warnings') or {}).get(ticker)
+    if not msg:
+        return ''
+    return (f'<div class="meta-row"><span class="flag AMBER" title="Flag filter data-gap '
+            f'warning: the interest-cover check could not be computed on these rows (interest '
+            f'expense missing, zero or negative) although the same rows report debt. Shown, not '
+            f'used to drop the name.">Data gap: '
+            f'{escape(str(msg))}</span></div>')
+
+
 # --------------------------------------------------------------------------- #
 #  Reporting-frequency awareness for the TTM helpers  (reviewer R-N2)           #
 # --------------------------------------------------------------------------- #
@@ -850,13 +901,36 @@ def compute_cash_conversion(df, rpy=None):
     return fcf_ttm / ni_ttm
 
 
-def compute_interest_coverage(df):
-    """Compute interest coverage (operatingIncome / interestExpense)."""
+def compute_interest_coverage(df, rpy=None):
+    """INTEREST COVERAGE, LAST-YEAR MEDIAN: the median of the single-period covers
+    (operatingIncome / interestExpense) over the newest `rpy` rows.  A period is computable only
+    with both figures and interest expense > 0; NaN (shown as a dash) unless at least half the
+    year's periods -- and at least 2 for a quarterly filer -- are computable.
+
+    ONE DEFINITION (CEO, 2026-12-21): the pipeline's flag filter drops a general-list name on
+    this number, so it lives in `flag_filter.interest_coverage` and the page calls it -- the
+    figure that removed a name and the figure a page prints cannot drift apart.  It used to be
+    the newest single quarter, which let one noisy quarter decide (NAVER 1.50x); a summed year
+    still let one absurd quarter decide (NEXN 0.1x on a 308M interest row); the median does not.
+    `rpy=None` derives the filing frequency from the frame's 'source' column; pass it where
+    the frame has none (the extended-pool reducer)."""
+    if rpy is None:
+        rpy = _rpy_from_frame(df)
+    return flag_filter.interest_coverage(df, rpy)
+
+
+def compute_interest_coverage_newest(df):
+    """Interest cover of the NEWEST reported period alone (operatingIncome / interestExpense) --
+    the figure every deck printed before 2026-12-21.  DISPLAY ONLY (owner, 2026-12-22: "Show both
+    numbers"): it is printed beside the last-year median so nothing is lost, and it drives NO
+    flag, verdict, peer bar or filter decision -- those all read `compute_interest_coverage`.
+    NaN when either figure is missing or interest expense is not positive (the pipeline's
+    `interest_expense_positive` ruling), so the two numbers on a page follow one sign rule."""
     if df is None or df.empty:
         return np.nan
     op_inc = latest_row_value(df, 'operatingIncome')
     int_exp = latest_row_value(df, 'interestExpense')
-    if np.isnan(op_inc) or np.isnan(int_exp) or int_exp == 0:
+    if np.isnan(op_inc) or np.isnan(int_exp) or int_exp <= 0:
         return np.nan
     return op_inc / int_exp
 
@@ -1285,7 +1359,7 @@ BENCHMARKS = {
                          note='rule-of-thumb: <10% weak · >15% strong (non-financial)',
                          suppress=_FIN),
     'interest_coverage': dict(tick=3.0, warn=('<', 3.0),
-                         note='rule-of-thumb: <3× flag · <1.5× serious (non-financial)',
+                         note='last-year median · rule-of-thumb: <3× flag · <1.5× serious (non-financial)',
                          suppress=_FIN),
     'fcf_margin': dict(tick=0.0, warn=('<', 0.0),
                          note='rule-of-thumb: <0 caution (floor only; magnitude peer-only)',
@@ -1387,7 +1461,7 @@ VERDICT_GLYPH = {'good': '🟢', 'neutral': '🟡', 'warn': '🔴', 'gray': '⚪
 VERDICT_RULES = {
     'currentRatio':            dict(good='high', green=1.5,  red=1.0,  note='rule-of-thumb: ≥1.5 healthy · <1.0 flag · 1.0–1.5 borderline (non-financial)', suppress=_FIN | {'REIT'}),
     'returnOnCapitalEmployed': dict(good='high', green=0.15, red=0.10, note='rule-of-thumb: >15% strong · <10% weak · 10–15% borderline (non-financial)', suppress=_FIN),
-    'interest_coverage':       dict(good='high', green=3.3,  red=2.7,  note='rule-of-thumb: >3× ok · <3× flag · 2.7–3.3 borderline (non-financial)', suppress=_FIN),
+    'interest_coverage':       dict(good='high', green=3.3,  red=2.7,  note='last-year median · rule-of-thumb: >3× ok · <3× flag · 2.7–3.3 borderline (non-financial)', suppress=_FIN),
     'sloan':                   dict(good='low',  green=0.09, red=0.11, note='rule-of-thumb: ≤0.10 cash-backed · >0.10 high-accrual flag · 0.09–0.11 borderline (non-financial)', suppress=_FIN),
     # Altman-Z DELIBERATELY ABSENT (soundness audit; re-derived 2026-07-26): the computed
     # variant is ~one term (0.6*x4 = mcap/total-liabilities, 66.5% of the score, corr 0.997),
@@ -1648,7 +1722,7 @@ def _ext_reducer(g, rpy=None):
     return pd.Series({
         'op_margin': compute_operating_margin(g),
         'fcf_margin': compute_fcf_margin_ttm(g, rpy),
-        'interest_coverage': compute_interest_coverage(g),
+        'interest_coverage': compute_interest_coverage(g, rpy),
         # ANNUAL multiple (see net_debt_to_ebitda_annual): the pool, the marker, the displayed
         # number and the "> 4x" triggers must all be the same annual quantity.
         'net_debt_ebitda': net_debt_to_ebitda_annual(g, rpy),
@@ -1981,6 +2055,9 @@ def load_run_data(run_dir, valuation_repo, run_date=None):
     #  `{}` (the guarded block raised, so the pools are UN-VETOED) mean different things and
     #  are both passed through unchanged for `veto_scope_banner` to distinguish.
     stage1_veto = boresults_dic.get('stage1_veto')
+    #  The flag filter's report (CEO, 2026-12-21).  Absent on a filter-OFF run and on every run
+    #  older than the filter; both render exactly as before.
+    flag_filter_report = boresults_dic.get('flag_filter')
 
     # Load CSVs
     aggscore_df = None
@@ -2140,6 +2217,7 @@ def load_run_data(run_dir, valuation_repo, run_date=None):
         'carveout_labels': carveout_labels,
         'carveout_diagnostics': carveout_diagnostics,
         'stage1_veto': stage1_veto,
+        'flag_filter': flag_filter_report,
         #  Inputs to the off-CSV fallback (reviewer H-1); each may be empty/None.
         'fill_by_name': fill_by_name,
         'clone_map': clone_map,
@@ -2770,7 +2848,7 @@ class PresentationBuilder:
         op_margin = compute_operating_margin(cdx)
         fcf_margin = compute_fcf_margin_ttm(cdx, _rpy)
         cash_conv = compute_cash_conversion(cdx, _rpy)
-        int_cov = compute_interest_coverage(cdx)
+        int_cov = compute_interest_coverage(cdx, _rpy)
         fcf_yield = self.raw_metric(ticker, 'freeCashFlowYield')
         earn_yield = self.raw_metric(ticker, 'earnYield')
         altman_z = self.raw_metric(ticker, 'Altman-Z')
@@ -3228,7 +3306,7 @@ class PresentationBuilder:
                 <span><strong>Nav Bucket:</strong> {nav_bucket}</span>
                 <span><strong>FMP Rating:</strong> {rating}</span>
             </div>
-            {self._yahoo_block(ticker)}
+            {flag_filter_warning(self.data.get('flag_filter'), ticker)}{self._yahoo_block(ticker)}
             <div class="editable">
                 <label>Why is this cheap? ____________________________________________</label>
             </div>
@@ -3460,7 +3538,7 @@ class PresentationBuilder:
             # ANNUAL multiple from the extended pool (= the marker its bar is drawn against
             # and the basis R4's "> 4x" limb uses); the raw cdx field is per-period.
             net_debt_ebitda = self.ext_val(ticker, 'net_debt_ebitda')
-            int_cov = compute_interest_coverage(cdx_df)
+            int_cov = compute_interest_coverage(cdx_df, _rpy_c)
             # P/E -- ONE BASIS FOR EVERY PAGE (register Q-91 S2). `epsTTM / period-end price`
             # off this run's own panel, the identical computation the AggScoreTop100 CSV's
             # `PE-ratio` column uses (postBo's helpers, called -- see `build_pe_display`).
@@ -3523,7 +3601,7 @@ class PresentationBuilder:
                     <tr><td><strong>Cash Conversion</strong></td><td>{ratio_format(cash_conv)}{self._vf(ev, 'cash_conv')}</td><td>TTM FCF / NI</td></tr>
                     <tr><td><strong>Income Quality</strong> {orient_chip('incomeQuality')}</td><td>{ratio_format(income_qual)}{self._vf(ev, 'incomeQuality')} {iq_bar}</td><td>audit</td></tr>
                     <tr><td><strong>Net Debt/EBITDA (ann.)</strong></td><td>{ratio_format(net_debt_ebitda)}x{self._vf(ev, 'net_debt_ebitda')} {nde_bar}</td><td>annual EBITDA</td></tr>
-                    <tr><td><strong>Interest Coverage</strong></td><td>{ratio_format(int_cov)}{self._vf(ev, 'interest_coverage')} {intcov_bar}</td><td>op inc / int exp</td></tr>
+                    <tr><td><strong>Interest Coverage (last-year median)</strong></td><td>{ratio_format(int_cov)}{self._vf(ev, 'interest_coverage')} {intcov_bar}</td><td>op inc / int exp, median of the last year's reporting periods · newest period alone: {ratio_format(compute_interest_coverage_newest(cdx_df))}</td></tr>
                     <tr><td><strong>Effective Tax</strong></td><td>{pct_format(eff_tax)} {efftax_bar}</td><td>latest, clip[0,1]</td></tr>
                     <tr><td><strong>Days Sales Outstanding</strong></td><td>{ratio_format(dso)} {dso_bar}</td><td>latest</td></tr>
                     <tr><td><strong>Inventory Days</strong></td><td>{ratio_format(inv_days)} {invd_bar}</td><td>goods cohorts</td></tr>
@@ -3812,9 +3890,9 @@ class PresentationBuilder:
         # recalibration decision.
 
         # Interest coverage check
-        int_cov = compute_interest_coverage(cdx)
+        int_cov = compute_interest_coverage(cdx, rpy_for_source(ticker))
         if not np.isnan(safe_float(int_cov)) and safe_float(int_cov) < 2:
-            flags.append(('RED', 'Low Interest Coverage (<2)'))
+            flags.append(('RED', 'Low Interest Coverage (<2, last-year median)'))
 
         # Leverage check -- ANNUAL Net Debt/EBITDA (net_debt_to_ebitda_annual). The raw cdx
         # field is a per-PERIOD multiple, so testing it against the annual "> 4x" bar fired on
@@ -3971,6 +4049,7 @@ class PresentationBuilder:
                    #  Placed with the industry counter, not with the warnings: both are
                    #  composition facts about the pool the reader is looking at.
                    + veto_scope_banner(self.data.get('stage1_veto'))
+                   + flag_filter_banner(self.data.get('flag_filter'))
                    + self._icon_legend())
         if banded:
             # PRIMARY: banded partition. Each general-pool name renders once, under its

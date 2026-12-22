@@ -310,7 +310,8 @@ def reproduce_pit_top(dmdic, D, na1_only=True, nq_stage1=8, nq_stage2=16,
                       topn_stage1=100, topn_final=20, cycleheat_beta=1.0,
                       boscore_noise=0.0, price_noise_frac=0.0, rng=None,
                       universe_override=None, weight_override=None,
-                      dedup_issuers=True, apply_stage1_veto=False):
+                      dedup_issuers=True, apply_stage1_veto=False,
+                      apply_flag_filter=None):
     """Full PIT reproduction as-of date D. Returns a result dict.
 
     Controlled-noise hooks (for the churn diagnostic, both default OFF):
@@ -388,6 +389,22 @@ def reproduce_pit_top(dmdic, D, na1_only=True, nq_stage1=8, nq_stage2=16,
                         to reproduce the pre-dedup top-N.  The pre-dedup top-N is always
                         returned as `top20_predupe`, and the dropped lines as
                         `issuer_dupes_dropped`, for the slot-change audit.
+
+    apply_flag_filter : the production FLAG FILTER (`flag_filter`, CEO 2026-12-21) on the
+                        Stage-1 top-N, AFTER the cut, NO refill.  DEFAULT None = follow the
+                        production basis: ON iff `apply_stage1_veto` and
+                        `flag_filter.ENABLED`, so the un-vetoed legacy path stays bit-for-bit
+                        unchanged.  When it runs, the result also carries `flag_filter`
+                        (the report) and `stage2_pool` (the survivors); `stage1_top100` stays
+                        the pre-filter cut.  NOT mirrored: the CSV and the log line (a
+                        backtest writes no run evidence).  A filter that cannot measure
+                        RAISES here (`flag_filter.FlagFilterError`) rather than degrading.
+                        CONDITION DIFFERS FROM PRODUCTION (review L4): postBo filters
+                        whenever `flag_filter.ENABLED`, even if its veto was off or raised;
+                        this path filters only on the vetoed basis.  They agree on the
+                        shipped configuration (both switches ON).  Vetoed callers
+                        (`depth_horizon_grid`, `skill_baseline` with the veto) now get
+                        filtered numbers, stamped FLAG-FILTERED in `basis` (review L5).
     """
     D = pd.Timestamp(D)
     if rng is None:
@@ -466,6 +483,26 @@ def reproduce_pit_top(dmdic, D, na1_only=True, nq_stage1=8, nq_stage2=16,
                 veto_report.get("n_ejected", 0))
 
     BoS_top = BoScore_df.head(topn_stage1).reset_index(drop=True)
+    stage1_top = BoS_top["source"].tolist()
+
+    #  ---- THE FLAG FILTER -- production order: AFTER the head() cut, NO refill ----
+    #  Mirrors postBo (CEO, 2026-12-21).  Tied to the PRODUCTION-BASIS switch: it runs only on
+    #  the vetoed path (`apply_stage1_veto=True`), so every legacy un-vetoed reproduction and
+    #  its bit-for-bit anchors are untouched, and `flag_filter.ENABLED = False` turns it off
+    #  here exactly as it does in production.  `apply_flag_filter` overrides either way.
+    #  `bm_pit`/`cdx_pit` are the `date <= D` frames, so the thin-history count and the cover
+    #  are as-of D.  `stage1_top100` below stays the PRE-filter cut (what Stage-1 chose);
+    #  `stage2_pool` is what Stage-2 scored.
+    import flag_filter as ffl
+    if apply_flag_filter is None:
+        apply_flag_filter = bool(apply_stage1_veto and ffl.ENABLED)
+    flag_filter_report = None
+    if apply_flag_filter:
+        BoS_top, flag_filter_report = ffl.apply(BoS_top, bm_pit, cdx_pit, pool_label="general",
+                                                verbose=False)
+        BoS_top = BoS_top.reset_index(drop=True)
+        basis = "%s; FLAG-FILTERED (%d dropped, no refill)" % (
+            basis, flag_filter_report["n_dropped"])
 
     # ---- Stage-2: AggScore over the pool ----
     cdxtop = cdx_pit[cdx_pit["source"].isin(BoS_top["source"])].reset_index(drop=True)
@@ -510,12 +547,12 @@ def reproduce_pit_top(dmdic, D, na1_only=True, nq_stage1=8, nq_stage2=16,
     else:
         deduped = ranked_sources
     top20 = deduped[:topn_final]
-    return {
+    out = {
         "date": str(D.date()),
         "na1_only": na1_only,
         "cycleheat_beta": cycleheat_beta,
         "dropped_metrics": DROP_METRICS,
-        "stage1_top100": BoS_top["source"].tolist(),
+        "stage1_top100": stage1_top,
         "pool_after_norm": postRank["source"].tolist(),   # UNDEDUPED (validate_finish anchor)
         "top20": top20,
         "top20_predupe": top20_predupe,
@@ -528,6 +565,11 @@ def reproduce_pit_top(dmdic, D, na1_only=True, nq_stage1=8, nq_stage2=16,
         "basis": basis,
         "stage1_veto": veto_report,
     }
+    if flag_filter_report is not None:
+        #  Only when the filter ran, so an unfiltered result dict is unchanged.
+        out["flag_filter"] = flag_filter_report
+        out["stage2_pool"] = BoS_top["source"].tolist()
+    return out
 
 
 def prepare_pit(dmdic, D, na1_only=True):

@@ -148,6 +148,11 @@ def transfer_outputs_to_drive(transfer_dir, configdic, verbose=True):
         #  reaches neither the RunProvenance sidecar (which carries counts, not names) nor the
         #  postRank pickle.  Written at root for the reason stated above.
         'Stage1VetoEjections_*.csv',
+        #  The FLAG FILTER's record (CEO, 2026-12-21) -- the names dropped from the general
+        #  top-100 for a thin history or interest cover below 2.7, with the measured values,
+        #  plus the data-gap warnings on the names it kept.  The SOLE on-disk record of names
+        #  removed after the Stage-1 cut; written through `transfer_utils.EVIDENCE_DIR`.
+        'FlagFilterDrops_*.csv',
         #  The SINGLE-METRIC SHARE CAP REPORT (2026-09-01) -- every name the cap touched and
         #  every name it COULD NOT cap, with the share before and after.  It ships by exactly
         #  the rule stated above, and for the sharper reason that the uncappable case needs
