@@ -508,6 +508,36 @@ def flag_filter_warning(report, ticker):
             f'{escape(str(msg))}</span></div>')
 
 
+def suspicious_figures_warning(report, ticker):
+    """Per-name 'Check this figure' lines from the suspicious-figures detector (CEO, 2026-12-22),
+    '' when the name has none or the run carries no detector report.  REPORT ONLY: the detector
+    changed nothing, so the line says what to check, not what was done."""
+    if not isinstance(report, dict) or report.get('failed'):
+        return ''
+    lines = (report.get('lines') or {}).get(ticker)
+    if not lines:
+        return ''
+    items = ''.join(f'<div>Check this figure: {escape(str(l))}</div>' for l in lines)
+    #  Point to the CSV only when it was written (review L4).
+    where = (' All findings are in SuspiciousFigures_&lt;date&gt;.csv.' if report.get('csv')
+             else ' The SuspiciousFigures CSV could not be written this run.')
+    return (f'<div class="meta-row"><span class="flag AMBER" title="Suspicious-figures detector: '
+            f'figures in the newest 8 periods that do not add up, are missing, or break far from '
+            f'the company\'s own other periods. Shown, not used: no value, score or rank was '
+            f'changed.{where}">'
+            f'Check figures</span>{items}</div>')
+
+
+def suspicious_figures_banner(report):
+    """Run-level line ONLY when the detector FAILED -- a quiet run needs no card, but a run in
+    which nothing was checked must say so.  '' otherwise."""
+    if isinstance(report, dict) and report.get('failed'):
+        return ('<div class="basis-warning"><strong>⚠ SUSPICIOUS-FIGURES CHECK DID NOT RUN —'
+                '</strong> no figure was checked this run ('
+                + escape(str(report['failed'])) + '). Nothing else is affected.</div>')
+    return ''
+
+
 # --------------------------------------------------------------------------- #
 #  Reporting-frequency awareness for the TTM helpers  (reviewer R-N2)           #
 # --------------------------------------------------------------------------- #
@@ -2058,6 +2088,8 @@ def load_run_data(run_dir, valuation_repo, run_date=None):
     #  The flag filter's report (CEO, 2026-12-21).  Absent on a filter-OFF run and on every run
     #  older than the filter; both render exactly as before.
     flag_filter_report = boresults_dic.get('flag_filter')
+    #  The suspicious-figures report (CEO, 2026-12-22); absent on older runs and when OFF.
+    suspicious_report = boresults_dic.get('suspicious_figures')
 
     # Load CSVs
     aggscore_df = None
@@ -2218,6 +2250,7 @@ def load_run_data(run_dir, valuation_repo, run_date=None):
         'carveout_diagnostics': carveout_diagnostics,
         'stage1_veto': stage1_veto,
         'flag_filter': flag_filter_report,
+        'suspicious_figures': suspicious_report,
         #  Inputs to the off-CSV fallback (reviewer H-1); each may be empty/None.
         'fill_by_name': fill_by_name,
         'clone_map': clone_map,
@@ -3306,7 +3339,7 @@ class PresentationBuilder:
                 <span><strong>Nav Bucket:</strong> {nav_bucket}</span>
                 <span><strong>FMP Rating:</strong> {rating}</span>
             </div>
-            {flag_filter_warning(self.data.get('flag_filter'), ticker)}{self._yahoo_block(ticker)}
+            {flag_filter_warning(self.data.get('flag_filter'), ticker)}{suspicious_figures_warning(self.data.get('suspicious_figures'), ticker)}{self._yahoo_block(ticker)}
             <div class="editable">
                 <label>Why is this cheap? ____________________________________________</label>
             </div>
@@ -4050,6 +4083,7 @@ class PresentationBuilder:
                    #  composition facts about the pool the reader is looking at.
                    + veto_scope_banner(self.data.get('stage1_veto'))
                    + flag_filter_banner(self.data.get('flag_filter'))
+                   + suspicious_figures_banner(self.data.get('suspicious_figures'))
                    + self._icon_legend())
         if banded:
             # PRIMARY: banded partition. Each general-pool name renders once, under its

@@ -260,6 +260,7 @@ _EVIDENCE_GLOBS = (
     #  could not be capped still shipped with its real score.  Added here and to
     #  `Sbocker.allowlist_patterns` at the cap author's request.
     'ShareCapReport_*.csv',
+    'SuspiciousFigures_*.csv',
     'SideList_*.csv',
     'Stage1VetoEjections_*.csv',
     'VendorContaminationFlags_*.csv',

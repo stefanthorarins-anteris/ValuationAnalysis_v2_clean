@@ -851,6 +851,22 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
     # --- MAIN ranking + resdic: built first, independent of the cohorts --------
     BoS_dftop100 = general_scores.head(100)
 
+    #  SUSPICIOUS FIGURES (CEO, 2026-12-22) -- REPORT ONLY.  Every company's newest 8 rows are
+    #  checked for figures that contradict each other or break from the company's own history;
+    #  the findings go to SuspiciousFigures_<date>.csv and the deck pages.  NOTHING is changed:
+    #  no value is blanked (a NaN scores as a Stage-1 FAIL), no score or rank moves.
+    #  `suspicious_figures.run` never raises; a failure is loud and the run goes on.
+    _suspicious_summary = None
+    try:
+        import suspicious_figures as _sfg
+        _suspicious_summary = _sfg.run(cdx_df)
+    except Exception as _sfe:
+        _suspicious_summary = {'enabled': True,
+                               'failed': 'suspicious_figures could not run (%s: %s)'
+                                         % (type(_sfe).__name__, _sfe)}
+        print('WARNING: SUSPICIOUS-FIGURES DETECTOR FAILED (%s) -- nothing was checked this '
+              'run; the run goes on unchanged.' % _suspicious_summary['failed'], flush=True)
+
     #  THE FLAG FILTER (CEO, 2026-12-21) -- GENERAL LIST ONLY, AFTER the head(100) cut, NO
     #  REFILL: a name with a thin history (under 3 years of quarterly / 5 years of half-yearly
     #  reports) or interest cover (last-year median) below 2.7 is dropped and Stage-2 scores the
@@ -920,6 +936,9 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
         #  Only when the filter was ON, so an OFF run's saved result is unchanged.  The deck's
         #  "Flagged out" card and per-name data-gap warnings read this key.
         resdic['flag_filter'] = _flag_filter_summary
+    if _suspicious_summary is not None:
+        #  Only when the detector was ON.  The deck's per-name 'Check this figure' lines read it.
+        resdic['suspicious_figures'] = _suspicious_summary
 
     # --- Side-lists: guarded best-effort, AFTER resdic is complete -------------
     # Only runs if the partition succeeded.  Per-cohort try/except so one

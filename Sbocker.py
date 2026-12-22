@@ -153,6 +153,10 @@ def transfer_outputs_to_drive(transfer_dir, configdic, verbose=True):
         #  plus the data-gap warnings on the names it kept.  The SOLE on-disk record of names
         #  removed after the Stage-1 cut; written through `transfer_utils.EVIDENCE_DIR`.
         'FlagFilterDrops_*.csv',
+        #  The SUSPICIOUS-FIGURES record (CEO, 2026-12-22) -- every figure in every company's
+        #  newest 8 rows that contradicts another figure of the same period or breaks from the
+        #  company's own history.  Report only; written through `transfer_utils.EVIDENCE_DIR`.
+        'SuspiciousFigures_*.csv',
         #  The SINGLE-METRIC SHARE CAP REPORT (2026-09-01) -- every name the cap touched and
         #  every name it COULD NOT cap, with the share before and after.  It ships by exactly
         #  the rule stated above, and for the sharper reason that the uncappable case needs
