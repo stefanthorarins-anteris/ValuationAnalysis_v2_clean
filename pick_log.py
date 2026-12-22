@@ -456,7 +456,10 @@ def entry_valuations(resdic):
 
 def _rows_from_frame(frame, list_tag, depth, names, vals=None):
     """Emit (rank, ticker, company, aggscore, entry_*) partial rows from a postRank-style
-    frame, rank 1-based within the frame's existing (AggScore-descending) order, head(depth)."""
+    frame, rank 1-based within the frame's existing PUBLISHED order, head(depth).  That order is
+    set by `list_order.GENERAL_ORDER` for GENERAL since 2026-12-22 and by AggScore for the side
+    lists, so `aggscore` need not fall as `rank` rises.  The log has no column for the rule;
+    `run_pick_log_stage` prints a warning when the list is a fallback."""
     rows = []
     if frame is None or 'source' not in getattr(frame, 'columns', []):
         return rows
@@ -739,6 +742,14 @@ def run_pick_log_stage(resdic, as_of=None, path=PICK_LOG_PATH):
     plus the traceback on BOTH stderr and stdout (patterned on the carve-out fallback in
     postBo.py). Returns the rows-written count, or None on failure."""
     try:
+        #  THE LOG HAS NO COLUMN FOR THE ORDER (a new one would quarantine it), so a list that
+        #  fell back to stage-1 order looks like any other row.  Said here or nowhere.
+        import list_order as lo
+        why = lo.fallback_reason(resdic.get('postRank'))
+        if why:
+            print('!!! [PICK-LOG] WARNING: the GENERAL ranks written now are in STAGE-1 order, a '
+                  'FALLBACK, because the new filter 3 score could not be computed (%s). The log '
+                  'itself does not record this. !!!' % why, flush=True)
         n = write_pick_log(resdic, as_of=as_of, path=path)
         print(f"[PICK-LOG] appended {n} rows to {path} "
               f"(as_of={_resolve_as_of(as_of)}); append-only, no prior row touched.",

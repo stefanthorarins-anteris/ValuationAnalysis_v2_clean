@@ -68,6 +68,8 @@ import os
 import numpy as np
 import pandas as pd
 
+import reporting_period as rp
+
 #  THE SWITCH.  Read at call time so a test or a replay can flip it.
 ENABLED = True
 
@@ -129,7 +131,7 @@ CSV_NAME = 'SuspiciousFigures_%s.csv'
 #  -- an arithmetic consequence, not a claim that the first field is the wrong one; blank where
 #  the row implies nothing (interest, a negative cost).  For a break, the company's usual level;
 #  blank for positive capex, where no value is implied (review H1).
-CSV_COLUMNS = ('status', 'source', 'date', 'row', 'newest_row', 'rule', 'rule_class', 'field',
+CSV_COLUMNS = ('status', 'source', 'date', 'period_end', 'row', 'newest_row', 'rule', 'rule_class', 'field',
                'value', 'implied', 'measure', 'plain', 'stage1_readers', 'stage2_readers',
                'other_readers', 'scored', 'deck', 'reporting_frequency', 'financial',
                'sector_known', 'note')
@@ -319,7 +321,6 @@ def _sector_unknown(sector):
 
 
 def _rpy_by_source(w, freq_map=None):
-    import reporting_period as rp
     if freq_map is None:
         try:
             freq_map = rp.frequency_by_source(w)
@@ -356,6 +357,11 @@ def scan(cdx_df, sector_map=None, freq_map=None, steps=STEPS_ALL, rows=WINDOW_RO
     scale = np.maximum(_group_median(arev, src, arev > 0).fillna(0),
                        ASSET_SCALE * _group_median(ta.abs(), src, ta.abs() > 0).fillna(0))
     scale = pd.Series(np.asarray(scale, dtype='float64'))
+    #  The page names a period by the month it ENDED, as the rest of the deck does; `date` is the
+    #  start of that calendar quarter and stays the CSV's key.
+    ends = rp.period_end_month(w['periodEndDate'] if 'periodEndDate' in w.columns
+                               else [None] * len(w), w['date'])
+    _when = lambda i: 'the period to ' + (ends.iat[i] or 'an unknown month')
     mat_on = STEP_MATERIALITY in steps
     conv_on = STEP_CONVENTION in steps
     H = []
@@ -363,7 +369,8 @@ def scan(cdx_df, sector_map=None, freq_map=None, steps=STEPS_ALL, rows=WINDOW_RO
     def add(rule, klass, field, mask, value, expected, measure, plain_fn):
         m = np.asarray(mask.fillna(False) if hasattr(mask, 'fillna') else mask, bool)
         for i in np.flatnonzero(m):
-            H.append({'source': src[i], 'date': w['date'].iat[i], 'row': int(w['row'].iat[i]),
+            H.append({'source': src[i], 'date': w['date'].iat[i], 'period_end': ends.iat[i],
+                      'row': int(w['row'].iat[i]),
                       'rule': rule, 'rule_class': klass, 'field': field,
                       'value': float(value.iat[i]),
                       'implied': float(expected.iat[i]) if expected is not None else np.nan,
@@ -390,7 +397,7 @@ def scan(cdx_df, sector_map=None, freq_map=None, steps=STEPS_ALL, rows=WINDOW_RO
     m_eq = eq_rev & (cost > (MISMATCH_SHARE * arev if mat_on else 0)) & ~fin
     add('gp_equals_revenue', CLASS_CONTRADICTION, F_GP, m_eq, gp, rev - cost, cost / arev,
         lambda i: ('gross profit equals revenue in %s although cost of revenue is %s of revenue'
-                   % (_period(w['date'].iat[i]), _pct(cost.iat[i] / arev.iat[i]))))
+                   % (_when(i), _pct(cost.iat[i] / arev.iat[i]))))
     m_above = pos & (gp > (1 + EQUAL_TOL) * rev) & ~fin
     if mat_on:
         m_above &= (gp - rev) > MISMATCH_SHARE * arev
@@ -401,17 +408,17 @@ def scan(cdx_df, sector_map=None, freq_map=None, steps=STEPS_ALL, rows=WINDOW_RO
         gp, (rev - cost).where((cost >= 0) & (cost <= rev)), gp / arev,
         lambda i: (('gross profit (%s) is above revenue (%s) in %s because cost of revenue is '
                     'reported negative (%s)'
-                    % (_fmt(gp.iat[i]), _fmt(rev.iat[i]), _period(w['date'].iat[i]),
+                    % (_fmt(gp.iat[i]), _fmt(rev.iat[i]), _when(i),
                        _fmt(cost.iat[i]))) if neg_cost.iat[i] else
                    ('gross profit (%s) is above revenue (%s) in %s'
-                    % (_fmt(gp.iat[i]), _fmt(rev.iat[i]), _period(w['date'].iat[i])))))
+                    % (_fmt(gp.iat[i]), _fmt(rev.iat[i]), _when(i)))))
     m_mis = gp_valid & (gp_gap.abs() > (MISMATCH_SHARE if mat_on else EQUAL_TOL)) & ~fin \
         & ~m_eq & ~m_above & ~eq_rev
     m_mis &= holds_elsewhere(gp_gap, gp_valid)
     add('gp_mismatch', CLASS_CONTRADICTION, F_GP, m_mis, gp, rev - cost, gp_gap,
         lambda i: ('gross profit (%s), revenue (%s) and cost of revenue (%s) do not add up in %s'
                    % (_fmt(gp.iat[i]), _fmt(rev.iat[i]), _fmt(cost.iat[i]),
-                      _period(w['date'].iat[i]))))
+                      _when(i))))
     #  Both reported as zero while the company reports them elsewhere: a GAP, not a contradiction.
     zp_other, zp_n = _loo(((gp != 0) | (cost != 0)).astype(float), src, fn='mean',
                           valid=pos & gp.notna() & cost.notna())
@@ -419,7 +426,7 @@ def scan(cdx_df, sector_map=None, freq_map=None, steps=STEPS_ALL, rows=WINDOW_RO
         else zero_pair & ~fin
     add('gp_cost_zero', CLASS_GAP, F_GP, m_zero, gp, nan_, gp,
         lambda i: ('gross profit and cost of revenue are both reported as zero in %s although '
-                   'revenue is %s' % (_period(w['date'].iat[i]), _fmt(rev.iat[i]))))
+                   'revenue is %s' % (_when(i), _fmt(rev.iat[i]))))
     # --- free cash flow and capex ------------------------------------------------------
     #  FCF is checked against the figures AS REPORTED (review H1): CFO + capex, which is
     #  CFO - |capex| for the usual negative capex and CFO + capex for a positive one.  A positive
@@ -434,7 +441,7 @@ def scan(cdx_df, sector_map=None, freq_map=None, steps=STEPS_ALL, rows=WINDOW_RO
     add('fcf_mismatch', CLASS_CONTRADICTION, F_FCF, m_fcf, fcf, fcf_exp, fcf_gap,
         lambda i: ('free cash flow (%s), operating cash flow (%s) and capital spending (%s) do '
                    'not add up in %s' % (_fmt(fcf.iat[i]), _fmt(cfo.iat[i]), _fmt(capex.iat[i]),
-                                         _period(w['date'].iat[i]))))
+                                         _when(i))))
     #  POSITIVE CAPEX: a BREAK, "may be real" -- a quarter derived from year-to-date totals can
     #  carry a true-up.  More than one positive period is allowed; the company must report it
     #  negative in most of its other non-zero periods.  No value is implied.
@@ -447,7 +454,7 @@ def scan(cdx_df, sector_map=None, freq_map=None, steps=STEPS_ALL, rows=WINDOW_RO
         capex / scale.where(scale > 0),
         lambda i: ('capital spending is reported positive (+%s) in %s; the company usually '
                    'reports it negative -- %s'
-                   % (_fmt(capex.iat[i]), _period(w['date'].iat[i]),
+                   % (_fmt(capex.iat[i]), _when(i),
                       #  Exactly minus operating cash flow (126 of 532 findings on 12-15): that is
                       #  a filled-in figure's pattern, not a true-up's.
                       'it is exactly operating cash flow with the sign reversed, so it looks '
@@ -470,7 +477,7 @@ def scan(cdx_df, sector_map=None, freq_map=None, steps=STEPS_ALL, rows=WINDOW_RO
         ie / debt_ref,
         lambda i: ('interest expense in %s (%s) is %.1fx the company\'s total debt (%s, the '
                    'largest of this and the adjacent periods) and %.0fx its usual interest'
-                   % (_period(w['date'].iat[i]), _fmt(ie.iat[i]), ie.iat[i] / debt_ref.iat[i],
+                   % (_when(i), _fmt(ie.iat[i]), ie.iat[i] / debt_ref.iat[i],
                       _fmt(debt_ref.iat[i]),
                       ie.iat[i] / ie_med.iat[i] if ie_med.iat[i] > 0 else np.nan)))
     # --- EPS x shares against net income ------------------------------------------------
@@ -495,7 +502,7 @@ def scan(cdx_df, sector_map=None, freq_map=None, steps=STEPS_ALL, rows=WINDOW_RO
             ni / sh, r,
             lambda i: ('EPS (%s) x shares (%s) is %.3gx net income (%s) in %s: the three do not '
                        'agree' % (_fmt(e.iat[i]), _fmt(sh.iat[i]), r.iat[i], _fmt(ni.iat[i]),
-                                  _period(w['date'].iat[i]))))
+                                  _when(i))))
     # --- BREAKS ------------------------------------------------------------------------
     for f in BREAK_FIELDS:
         v = _num(w, f)
@@ -532,7 +539,7 @@ def scan(cdx_df, sector_map=None, freq_map=None, steps=STEPS_ALL, rows=WINDOW_RO
             m_b &= (av - med).abs() > MATERIAL_SHARE * scale
         add('break_' + f, CLASS_BREAK, f, m_b, v, med, ratio,
             lambda i, f=f, v=v, med=med, ratio=ratio: _break_words(
-                _FIELD_WORDS[f], _period(w['date'].iat[i]), v.iat[i], ratio.iat[i], med.iat[i]))
+                _FIELD_WORDS[f], _when(i), v.iat[i], ratio.iat[i], med.iat[i]))
     cr = cost / arev
     cr_valid = pos & cost.notna() & (cost >= 0)
     if STEP_FINANCIAL in steps:
@@ -553,7 +560,7 @@ def scan(cdx_df, sector_map=None, freq_map=None, steps=STEPS_ALL, rows=WINDOW_RO
                    'periods (revenue %s its usual level, cost of revenue %s its usual level) '
                    '-- may be real '
                    '(e.g. a reclassification)'
-                   % (_pct(cr.iat[i]), _period(w['date'].iat[i]), _pct(crm.iat[i]),
+                   % (_pct(cr.iat[i]), _when(i), _pct(crm.iat[i]),
                       _times(arev.iat[i] / rv_med.iat[i] if rv_med.iat[i] > 0 else np.nan),
                       _times(cost.iat[i] / co_med.iat[i] if co_med.iat[i] > 0 else np.nan))))
 
@@ -590,7 +597,7 @@ def scan(cdx_df, sector_map=None, freq_map=None, steps=STEPS_ALL, rows=WINDOW_RO
 
 
 def _empty_hits():
-    return pd.DataFrame(columns=['source', 'date', 'row', 'rule', 'rule_class', 'field', 'value',
+    return pd.DataFrame(columns=['source', 'date', 'period_end', 'row', 'rule', 'rule_class', 'field', 'value',
                                  'implied', 'measure', 'plain', 'newest_row', 'financial',
                                  'reporting_frequency', 'stage1_readers', 'stage2_readers',
                                  'other_readers', 'scored', 'deck', 'sector_known'])

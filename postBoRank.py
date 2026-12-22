@@ -11,6 +11,7 @@ import numpy as np
 from tqdm import tqdm
 
 import adhoc_penalty as ap
+import list_order as lo
 import metric_share_cap as msc
 import nan_policy as npol
 import stage2_metrics as sm
@@ -41,7 +42,10 @@ ADHOC_PENALTY_COLUMN = ap.PENALTY_COLUMN
 # --------------------------------------------------------------------------- #
 def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
                        nq=16, as_of=None, weight_override=None, names=None,
-                       dedup_issuers=True, pool_label=None, penalty_book=None):
+                       dedup_issuers=True, pool_label=None, penalty_book=None,
+                       order_reference=None):
+    # order_reference : (reference, failure) from `list_order.build_reference`, for the new
+    # filter-3 order of the GENERAL list.  Absent = that order falls back to stage-1, loudly.
     # pool_label : names THIS pool in the missing-data fill report ('general' or a carve-out
     # cohort label).  Diagnostic only -- it reaches no scoring path.
     # as_of : point-in-time date D (default None).  as_of=None reproduces the live
@@ -54,6 +58,11 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
     # just the main vector: a carve-out cohort could give DcfToPrice a weight without the main
     # dict changing, and skipping the fetch would then silently blank a metric that scores.
     _assert_offline_dcf_is_score_neutral(weight_override)
+    #  WHAT ORDERS THIS LIST (`list_order.GENERAL_ORDER`; a category side list is always AggScore).
+    #  The stage-1 scores are read HERE, before any scoring, so a missing one stops the run at
+    #  once instead of after the per-name loop.
+    _order = lo.order_for(pool_label)
+    _stage1_scores = None if _order == lo.OLD_FILTER3 else lo.stage1_scores(bstop)
     print('Ranking the top 100 stocks, according to BoScore.')
     sys.stdout.flush()  # Ensure output is printed before progress bar
 
@@ -375,6 +384,13 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
 
     pbar.close()
 
+    #  --- THE PUBLISHED ORDER (ruling 2026-12-22, `list_order`) -------------------------
+    #  AFTER every AggScore step and BEFORE the three removals below, so the issuer-dedup, the
+    #  ladder's exclusion and the confirmed pairs all follow the order that ships.  A COPY:
+    #  `psmdf_normalized` stays Stage-2's own frame, AggScore-descending, in the saved result.
+    if _stage1_scores is not None:
+        postRank = lo.publish(postRank, _stage1_scores, _order, *(order_reference or ()))
+
     postRank_predupe = postRank.copy()
     postRank, issuer_dupes_dropped = _dedup_issuers_in_ranking(
         postRank, cdxtop, names, dedup_issuers)
@@ -428,6 +444,13 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
         print(_msg, file=sys.stderr, flush=True)
         print(_msg, flush=True)
 
+    #  What the order rests on, counted on the list as it SHIPS (after the removals above), so
+    #  the log, the run record and the deck give the same numbers.
+    _list_order = None
+    if _stage1_scores is not None:
+        _list_order = lo.summary(postRank, ADHOC_PENALTY_COLUMN)
+        print(lo.log_line(_list_order), flush=True)
+
     #  THE k PROPERTY, against THIS pool's own panel (E-1 / SQUASH_K).  It runs HERE, and the
     #  position is chosen twice over: it cannot run inside normalizeAndDropNA because the
     #  right-hand side of the inequality is the median-to-rank-20 distance of an AggScore that
@@ -437,7 +460,7 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
     #  the property is least tested, since every published figure for it is the n=100 general
     #  pool.  EMITS ONLY, and guarded.
     _safe_diagnose(single_column_reach_check, postRank, weight_series,
-                   (pool_label or 'general'))
+                   (pool_label or 'general'), agg_sets_order=(_list_order is None))
 
     #  METRIC BASIS PER KEY -- each frame also declares it on itself (metric_basis_of):
     #    postScoreMetric_raw            BASIS_RAW       the metric in its own units
@@ -479,6 +502,9 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
                #  diagnostic failed or found no weighted column -- which is why the CSV writer
                #  OMITS the column rather than writing zeros in that case.
                'missing_fill_by_name': _fill_name_df}
+    if _list_order is not None:
+        #  Only when AggScore did not set the order, so an OLD_FILTER3 result is unchanged.
+        rankdic['list_order'] = _list_order
 
     return rankdic
 
@@ -1008,7 +1034,8 @@ def _diagnose_pre_normalize(postScoreMetric_df):
 
 def _dedup_issuers_in_ranking(postRank, cdxtop, names, dedup_issuers):
     """Issuer-level de-dup of the EMITTED ranking (CEO standing principle: NO
-    duplicate issuers in the deployed top-N).  postRank is AggScore-descending, and
+    duplicate issuers in the deployed top-N).  postRank is in PUBLISHED order (`list_order`
+    for the general list, AggScore for the category side lists), and
     downstream emission (writeBoAggToCSV / createPresentation) takes head(N) off it,
     so collapsing same-issuer lines HERE makes the CEO-reviewed top-20 contain
     DISTINCT issuers.  We keep the HIGHEST-RANKED line per issuer and drop later
@@ -1921,7 +1948,7 @@ REACH_TOP_N_COHORT = 5
 
 
 def single_column_reach_check(postRank, weight_series=None, pool_label=None, top_n=None,
-                              diag=None):
+                              diag=None, agg_sets_order=True):
     """THE k PROPERTY, tested against THIS run's OWN panel: no single column may, on its own,
     carry a MEDIAN-scoring name into the top `top_n`.  EMITS ONLY -- changes no score.
 
@@ -2028,6 +2055,14 @@ def single_column_reach_check(postRank, weight_series=None, pool_label=None, top
                        "%.2fx" % (n_used, distance, median, n_used, boundary, ratio))
         if ratio < 1.0:
             print(line + "  OK (margin %.0f%%)" % (100.0 * (1.0 - ratio)), flush=True)
+        elif is_general and not agg_sets_order:
+            #  AggScore does not order this list, so no column can reach the shipped top-20: a
+            #  finding about AggScore, not about the shortlist, hence no banner.
+            print(line + "  EXCEEDS on AggScore -- information only: %s sets this list's order, "
+                         "so a single column %s."
+                  % (("the new filter 3 score", "cannot move a name")
+                     if lo.order_of(postRank) == lo.NEW_FILTER3 else
+                     ("the stage-1 score", "can only break a tie on it")), flush=True)
         elif is_general:
             #  The general pool's top-20 IS the deliverable, so here it is a banner.
             print("!" * 78, flush=True)

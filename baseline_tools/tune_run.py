@@ -483,6 +483,10 @@ def format_report(results):
     return "\n".join(L)
 
 
+WEIGHTS_NOTE = ("NOTE: this tunes AggScore (old filter 3). AggScore orders the live general list only "
+                "when list_order.GENERAL_ORDER is 'old_filter3'; it always orders the category lists.")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", default=os.path.join(_HERE, "tune_result.out"))
@@ -492,6 +496,8 @@ def main():
     ap.add_argument("--gp-variant", action="store_true",
                     help="also run the moderated grossProfitMargin=0.070 variant")
     args = ap.parse_args()
+    #  The un-vetoed path this tool ranks on is always in AggScore order (`list_order`).
+    log(WEIGHTS_NOTE)
 
     for p in (PICKLE, DEAD, REGISTRY, PRICES, PRICES_2025):
         if not os.path.exists(p):
@@ -540,7 +546,7 @@ def main():
             res["member_counts"] = sizes
             results.append(res)
 
-    text = format_report(results)
+    text = WEIGHTS_NOTE + "\n" + format_report(results)
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(text + "\n")
     log(f"result written: {args.out}")

@@ -19,6 +19,9 @@ search (Hooke-Jeeves) around mu, seeded and reproducible.  (lambda_r, lambda_l) 
 selected by LEAVE-ONE-WINDOW-OUT CV across the clean buy windows; ties break toward the
 STRONGER lambda (parsimony).
 
+WHAT IT TUNES: AggScore, on the un-vetoed path.  AggScore orders the live general list only under
+`list_order.OLD_FILTER3`; it always orders the category lists.
+
 BeatRate itself is the rebalance engine's pooled per-sleeve beat-rate, which flows
 through the certified rc.beat_rate primitive.  The reoptimization window k is swept
 (k == horizon is Strategy A / buy-hold); the OPTIMAL-K is argmax of the target beat-rate

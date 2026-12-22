@@ -156,7 +156,7 @@ def test_192080_gross_profit_equals_revenue_and_the_zero_cost_row():
         r = _at(h, 'gp_equals_revenue', p)
         assert len(r) == 1 and r['rule_class'].iat[0] == sf.CLASS_CONTRADICTION
     assert _at(h, 'gp_equals_revenue', '2025-04')['plain'].iat[0] == (
-        'gross profit equals revenue in 2025-04 although cost of revenue is 39% of revenue')
+        'gross profit equals revenue in the period to 2025-06 although cost of revenue is 39% of revenue')
     z = _at(h, 'gp_mismatch', '2025-01')
     assert len(z) == 1 and bool(z['deck'].iat[0])            # every gp_mismatch reaches the deck
     assert 'do not add up' in z['plain'].iat[0] and 'odd' not in z['plain'].iat[0]
@@ -500,6 +500,23 @@ def test_every_rule_field_has_a_readers_entry():
             assert part.strip() in sf.FIELD_READERS, f
 
 
+def test_every_line_names_the_month_the_period_ENDED_and_the_csv_keeps_its_date(tmp_path):
+    def rows(df):
+        p = str(tmp_path / 'a.csv')
+        s = sf.run(df, csv_path=p, sector_map=_SECTORS, verbose=False)
+        return s, pd.read_csv(p, dtype=str).query("status == 'FINDING'")
+    df = pd.concat([_frame(n) for n in _REAL], ignore_index=True)
+    _, f = rows(df)                                      # no period ends: the quarter's last month
+    q = {'01': '03', '04': '06', '07': '09', '10': '12'}
+    assert (f['period_end'] == f['date'].map(lambda d: d[:5] + q[d[5:]])).all() and len(f) > 5
+    df['periodEndDate'] = pd.to_datetime(df['date']) + pd.DateOffset(months=1)
+    s, f = rows(df)                                      # stated period ends win
+    for d, e, text in zip(f['date'], f['period_end'], f['plain']):
+        assert pd.Period(e, 'M') == pd.Period(d, 'M') + 1
+        assert 'in the period to ' + e in text and 'in ' + d not in text, text
+    assert all('the period to ' in l or l.startswith('and ') for v in s['lines'].values() for l in v)
+
+
 # ================================================================ outputs, switch, failure
 def test_run_writes_one_csv_for_every_company_and_a_run_row(tmp_path):
     p = str(tmp_path / 'SuspiciousFigures_2026-12-15.csv')
@@ -606,10 +623,14 @@ def test_unscored_and_demoted_findings_stay_off_the_deck():
 def test_deck_line_and_failure_banner():
     import generate_presentation as gp
     s = {'enabled': True, 'csv': 'x.csv',
-         'lines': {'UHS': ['cost of revenue is 90% of revenue in 2026-07']}}
+         'lines': {'UHS': ['cost of revenue is 90% of revenue in the period to 2026-09']}}
     html = gp.suspicious_figures_warning(s, 'UHS')
-    assert 'Check this figure: cost of revenue is 90% of revenue in 2026-07' in html
+    assert 'Check this figure: cost of revenue is 90% of revenue in the period to 2026-09' in html
     assert 'All findings are in' in html
+    s['lines']['UHS'].append('and 2 more in the SuspiciousFigures CSV')
+    html = gp.suspicious_figures_warning(s, 'UHS')
+    assert '<div>and 2 more in the SuspiciousFigures CSV</div>' in html
+    assert html.count('Check this figure: ') == 1
     assert gp.suspicious_figures_warning(s, 'MSFT') == ''
     assert gp.suspicious_figures_warning(None, 'UHS') == ''
     assert gp.suspicious_figures_banner(s) == ''

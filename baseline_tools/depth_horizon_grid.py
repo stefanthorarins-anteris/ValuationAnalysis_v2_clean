@@ -368,9 +368,17 @@ def run_in_pipeline(dmdic, merged, registry, price_source, log=None,
 # --------------------------------------------------------------------------- #
 #  Ranking: once per buy anchor (full ordering to depth 100)                  #
 # --------------------------------------------------------------------------- #
+OLD_ORDER_LABEL = "OLD FILTER 3 ORDER (AggScore)"
+
+
 def rank_all_anchors(inputs, log, weights="default", carve="off", exchange_filter=None,
-                     stage1_veto=True, anchors=None):
+                     stage1_veto=True, anchors=None, general_order=None):
     """Rank all buy anchors under one scoring config.
+
+    general_order : which score orders the list (`list_order`); None = the live setting on the
+              vetoed path.  THE STAGE-2 WEIGHTS ONLY SET AggScore, which orders the list under
+              OLD_FILTER3 alone, so any other `weights` than 'default' uses OLD_FILTER3 here.  A
+              caller comparing weights must pass OLD_FILTER3 for its 'default' side too.
 
     anchors : optional iterable of anchor ids (`buy2021`, ...) restricting which anchors are
               ranked.  DEFAULT None -> every anchor in BUY_ANCHORS, i.e. today's behaviour
@@ -393,6 +401,9 @@ def rank_all_anchors(inputs, log, weights="default", carve="off", exchange_filte
     dmdic, registry, merged = inputs["dmdic"], inputs["registry"], inputs["merged"]
     live_sources, bm_all = inputs["live_sources"], inputs["bm_all"]
     weight_override = build_weight_override(weights)
+    import list_order as lo
+    if general_order is None and weights != "default":
+        general_order = lo.OLD_FILTER3
     tickers_df = dmdic.get("Tickers_df")
 
     wanted = None if anchors is None else set(anchors)
@@ -424,7 +435,11 @@ def rank_all_anchors(inputs, log, weights="default", carve="off", exchange_filte
         #  reproducible: `stage1_veto=False` restores it exactly.
         res = s2.reproduce_pit_top(merged, buy, universe_override=uni,
                                    weight_override=weight_override,
-                                   apply_stage1_veto=stage1_veto)
+                                   apply_stage1_veto=stage1_veto,
+                                   general_order=general_order)
+        if res is not None and stage1_veto and general_order == lo.OLD_FILTER3:
+            #  Asked for, not the live setting's doing: say so beside the numbers.
+            res["basis"] = "%s; %s" % (res.get("basis", ""), OLD_ORDER_LABEL)
         if res is None:
             log(f"[{wid}] reproduce_pit_top returned None -- skipping")
             continue

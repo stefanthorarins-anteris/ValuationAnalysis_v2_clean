@@ -61,6 +61,7 @@ sys.path.insert(0, _HERE)
 import returns_core as rc
 import depth_horizon_grid as dhg
 import basis_stamp as bstamp
+import list_order as lo
 
 # config label -> (weights, carve) knobs into rank_all_anchors.
 CONFIG_KNOBS = {
@@ -109,8 +110,12 @@ def run_configs(configs, workdir, args, log):
     inputs = dhg.load_inputs(args.pickle, args.dead, args.registry, log)
     for config in configs:
         weights, carve = CONFIG_KNOBS[config]
-        log(f"==== CONFIG {config}  (weights={weights}, carve={carve}) ====")
-        per_anchor = dhg.rank_all_anchors(inputs, log, weights=weights, carve=carve)
+        log(f"==== CONFIG {config}  (weights={weights}, carve={carve}, "
+            f"{dhg.OLD_ORDER_LABEL}) ====")
+        #  EVERY config in AggScore order, whatever orders the live list: the weights under
+        #  comparison set nothing else (`list_order`).
+        per_anchor = dhg.rank_all_anchors(inputs, log, weights=weights, carve=carve,
+                                          general_order=lo.OLD_FILTER3)
         cells, pooled, pooled_clean = dhg.compute_grid(per_anchor, price_source)
         df = pd.DataFrame(cells + pooled + pooled_clean)
         df.insert(0, "config", config)

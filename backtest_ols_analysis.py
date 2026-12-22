@@ -171,7 +171,8 @@ def run_ols_analysis(loadfname=None, buy_year=2020, eval_years=3, topn=100, verb
         print('='*70)
     
     # Identify metric columns (numeric, not identifiers)
-    id_cols = ['source', 'date', 'symbol', 'name', 'Unnamed', 'index']
+    #  `stage1Score` and `nf3_*` (list_order) set the published order; not Stage-2 metrics.
+    id_cols = ['source', 'date', 'symbol', 'name', 'Unnamed', 'index', 'stage1Score', 'nf3_']
     metric_cols = [c for c in postRank.columns 
                    if postRank[c].dtype in ['float64', 'int64', 'float32', 'int32']
                    and not any(id_str in c for id_str in id_cols)]

@@ -584,6 +584,16 @@ def rows_per_year(freq_or_map, source=None):
     return ROWS_PER_YEAR.get(freq_or_map, DEFAULT_ROWS_PER_YEAR)
 
 
+def period_end_month(end, start):
+    """'YYYY-MM' in which each period ENDED, the one convention the pages name a period by.
+    `end` = periodEndDate, `start` = the panel's `date`; both array-like.  `date` is the first day
+    of the CALENDAR QUARTER the period ended in, for half-yearly filers too, so where `end` is
+    missing the month is that quarter's last one.  '' when neither is usable."""
+    e = pd.to_datetime(pd.Series(end), errors='coerce').reset_index(drop=True)
+    s = pd.to_datetime(pd.Series(start), errors='coerce').reset_index(drop=True)
+    return e.fillna(s + pd.DateOffset(months=2)).dt.strftime('%Y-%m').fillna('')
+
+
 def scale_window(n, rpy, minimum=1):
     """Scale a row-count window written for QUARTERLY data to `rpy` rows per year so it
     spans the SAME CALENDAR TIME.  rpy=4 returns n unchanged (bit-identical); rpy=2

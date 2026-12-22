@@ -1918,15 +1918,22 @@ def run_estimation_block(dmdic, merged, registry, price_source, configdic, log):
         return None
     log("[estimation] run_estimation == 1 -> running heavy tuning sweeps ...")
     import depth_horizon_grid as dhg
+    import list_order as lo
 
     # (a) depth-grid tuning sweeps: equal-weight and carve-on variants of the grid.
     inputs = dhg.inputs_from_memory(dmdic, merged, registry, log)
     for weights, carve in (("equal", "off"), ("default", "on")):
         log(f"[estimation] depth-grid sweep weights={weights} carve={carve} ...")
-        per = dhg.rank_all_anchors(inputs, log, weights=weights, carve=carve)
+        #  AggScore order, whatever orders the live list: the weights set nothing else.
+        per = dhg.rank_all_anchors(inputs, log, weights=weights, carve=carve,
+                                   general_order=lo.OLD_FILTER3)
         cells, pooled, pooled_clean = dhg.compute_grid(per, price_source)
         print("\n" + "#" * 72)
-        print(f"# ESTIMATION depth-grid sweep  (weights={weights}, carve={carve})")
+        print(f"# ESTIMATION depth-grid sweep  (weights={weights}, carve={carve}, "
+              f"{dhg.OLD_ORDER_LABEL})")
+        if lo.setting() != lo.OLD_FILTER3:
+            print("# The live list is ordered by another score, so do not set this beside the "
+                  "main grid.")
         print("#" * 72)
         print(dhg.build_report(per, cells, pooled, pooled_clean), flush=True)
 

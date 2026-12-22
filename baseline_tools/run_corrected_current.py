@@ -146,8 +146,11 @@ def build_dmdic(panel_path, orig_panel_path, run_data_quality=True):
 #  Deliverables                                                               #
 # --------------------------------------------------------------------------- #
 def emit_lists(resdic, dmdic, outdir, tag):
+    import list_order as lo
     postRank = resdic["postRank"].reset_index(drop=True)
-    general = postRank[["source", "AggScore"]].copy()
+    #  The scores that set the published order, when AggScore is only information (`list_order`).
+    _cols = ["source"] + lo.score_columns(postRank) + ["AggScore"]
+    general = postRank[_cols].copy()
     general.insert(0, "rank", np.arange(1, len(general) + 1))
 
     _names = (dict(zip(dmdic["Tickers_df"]["symbol"], dmdic["Tickers_df"]["name"]))
@@ -169,7 +172,7 @@ def emit_lists(resdic, dmdic, outdir, tag):
         if b is None or len(b) == 0:
             band_tables[label] = pd.DataFrame(columns=["rank", "source", "AggScore"])
             continue
-        bb = pd.DataFrame(b)[["source", "AggScore"]].copy()
+        bb = pd.DataFrame(b)[_cols].copy()
         bb.insert(0, "rank", np.arange(1, len(bb) + 1))
         band_tables[label] = bb
     pd.concat([t.assign(band=lab, note=bres["band_note"][lab],
@@ -309,6 +312,9 @@ def main():
 
     print("\n" + bar)
     print("GENERAL TOP-20  (top-5 called out)   [%s]" % args.tag)
+    import list_order as lo
+    if lo.agg_is_information(general):
+        print("  " + lo.basis_text(resdic["postRank"]))
     print(bar)
     t20 = general.head(20)
     for _, r in t20.iterrows():

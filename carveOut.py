@@ -3702,8 +3702,8 @@ def partition_by_marketcap(ranked_df, cdx_df, names=None):
 
     names = names or {}
     ranked_sources = list(ranked_df['source'])
-    # AggScore is passed so an issuer's tied clone lines resolve by investability
-    # instead of by sort stability (see dedup_ranked TIE-BREAK).
+    # The GIVEN row order is the rank (see `list_order`); `scores`
+    # is accepted and unused by dedup_ranked.
     _sc = ranked_df['AggScore'] if 'AggScore' in ranked_df.columns else None
     kept, dropped = dedup_ranked(ranked_sources, cdx_df, names, scores=_sc)
 

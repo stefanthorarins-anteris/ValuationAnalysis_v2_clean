@@ -31,6 +31,9 @@ import re
 #  the string -- and the count differs at every anchor by construction, because the pools are
 #  different sizes.
 EJECTED_RE = re.compile(r",\s*(\d+)\s+ejected\)")
+#  The flag filter's own per-anchor count ("FLAG-FILTERED (10 dropped, no refill)", since
+#  2026-12-21), a magnitude for the same reason.
+FLAG_DROPPED_RE = re.compile(r"FLAG-FILTERED \((\d+) dropped, ")
 
 UNSTAMPED = "un-vetoed (basis not stamped)"
 
@@ -77,11 +80,12 @@ def kind(basis):
     DECLINED STAMPS KEEP THEIR PARENTHETICAL, deliberately.  "un-vetoed (veto DECLINED: panel
     missing netDebtToEBITDA)" and "un-vetoed (veto DECLINED: panel missing uCurrentRatio)" are
     genuinely different bases -- different flags never ran -- so those still read as MIXED.
-    Only the ejection count, which is a magnitude and not a basis, is normalised away.
+    Only the two counts, ejected and flag-dropped, which are magnitudes and not a basis, are
+    normalised away.
     """
     if not basis:
         return UNSTAMPED
-    return EJECTED_RE.sub(")", str(basis))
+    return FLAG_DROPPED_RE.sub("FLAG-FILTERED (", EJECTED_RE.sub(")", str(basis)))
 
 
 def of(per_anchor):

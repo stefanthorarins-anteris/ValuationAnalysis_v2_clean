@@ -4,6 +4,7 @@ import createDicts as cdic
 import meanBars as mb
 import nan_policy as npol
 import getData_gen as gdg
+import list_order as lo
 import postBoRank as pbr
 import reporting_period as rp
 import forensicFlags as ff
@@ -890,6 +891,13 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
     BoM_dftop100 = bmdf[bmdf['source'].isin(list(BoS_dftop100.source))].reset_index(drop=True)
     cdx_dftop100 = cdx_df[cdx_df['source'].isin(list(BoS_dftop100.source))].reset_index(drop=True)
 
+    #  THE NEW FILTER 3 RANKS EACH LISTED NAME AGAINST THE FIRST 800 GENERAL NAMES (post-veto), so
+    #  their figures are computed here, where the whole panel is still in hand.  A failure
+    #  travels as its reason and becomes a stated fallback to stage-1 order (`list_order`).
+    _order_reference = None
+    if lo.order_for('general') == lo.NEW_FILTER3:
+        _order_reference = lo.build_reference(general_scores, list(BoS_dftop100['source']), cdx_df)
+
     n= 16
     # issuer names for the emission-time issuer-dedup (edge B: name+shares). cdx-based
     # edges (A/C) work without names; passing them widens dual-listing coverage.
@@ -899,7 +907,8 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
                  and 'name' in getattr(_tdf, 'columns', []) else {})
     rankdic = pbr.postBoScoreRanking(BoM_dftop100, BoS_dftop100, cdx_dftop100, dmdic['baseurl'], dmdic['api_key'],
                                      dmdic['period'],n,as_of=as_of,names=_names,
-                                     pool_label='general', penalty_book=penalty_book)
+                                     pool_label='general', penalty_book=penalty_book,
+                                     order_reference=_order_reference)
 
     # UNWINNED FILTER: -1.5 z-score pass-filter on six metrics (earnYield, grahamNumberToPrice,
     # RoA, EPStoEPSmean, freeCashFlowYield, revenueGrowth). Computed and stored in resdic but
@@ -1026,7 +1035,8 @@ def regressMetricsOnROR(rankdic):
     # it is the same pattern and the fix is free.  The `zip(regressors, coef)` pairing below
     # was always internally consistent -- the order was arbitrary, not mismatched.
     regressors = pbr.deterministic_column_order(
-        rankdic['postRank'].columns, exclude=(ror, 'rankOfRanks', 'AggScore', 'source'))
+        rankdic['postRank'].columns,
+        exclude=(ror, 'rankOfRanks', 'AggScore', 'source', *lo.ADDED_COLUMNS))
     regressant = [ror]
     df = rankdic['postRank']
     X = df[regressors]
@@ -1348,7 +1358,14 @@ def writeResWrapper(resdic):
 
     # Write the standalone forensic decision-support CSV AFTER the API-sector
     # cross-check, so it carries the reconciled (conservative) financial classification.
-    ff.writeForensicFlagsCSV(flag_df, fname_forensic)
+    #  `order_basis`: which score ordered each row's list, and any fallback.  On a COPY, and only
+    #  when AggScore does not order the general list (`list_order`).
+    _ff_out = flag_df
+    if lo.agg_is_information(fb_df) and 'source' in getattr(flag_df, 'columns', ()):
+        _ff_out = flag_df.assign(order_basis=np.where(
+            flag_df['source'].isin(set(fb_df['source'])), lo.basis_text(fb_df),
+            'AggScore sets the order'))
+    ff.writeForensicFlagsCSV(_ff_out, fname_forensic)
     print(f'Forensic-flag table written to: {fname_forensic}')
 
     # create presentation xlsx of ntopxlsx stocks. When currency data is present the
@@ -1484,7 +1501,8 @@ def writeResWrapper(resdic):
             for label, band_df in (marketcap_bands.get('bands') or {}).items():
                 if band_df is None or band_df.empty:
                     continue
-                keep = [c for c in ['source', 'AggScore', pbr.ROR_COLUMN] if c in band_df.columns]
+                keep = [c for c in ['source', *lo.score_columns(band_df), 'AggScore', pbr.ROR_COLUMN]
+                        if c in band_df.columns]
                 out_band = band_df[keep].copy()
                 # MIN-N LABEL (audit M5): carry the selectivity statement INTO the file --
                 # a "top-5" over a 4-member band selected nothing, and a CSV read out of
@@ -1492,6 +1510,10 @@ def writeResWrapper(resdic):
                 # so it is visible before the file is even opened.
                 _note = _note_map.get(label, '')
                 out_band['band_selection'] = _note
+                #  WHICH SCORE THE ROWS ARE SORTED BY, in the file (list_order); absent when it is
+                #  AggScore, as before.
+                if lo.agg_is_information(band_df):
+                    out_band['order_basis'] = lo.basis_text(band_df)
                 # AVERAGE VOLUME -- REPORTED, NEVER SCREENED ON (register J-1, CEO
                 # 2026-08-06).  Same two columns as the AggScore CSV, for the same reason:
                 # these band CSVs ARE the per-band shortlist a human reads.  Appended to an
@@ -1679,6 +1701,9 @@ def writeResWrapper(resdic):
                       'deliverables_declared_not_written':
                           list(_declared_absent),
                       'deliverables_expected_rows': dict(_deliverable_rows)})
+        #  WHICH SCORE ORDERED THE GENERAL LIST; no key = AggScore, as in every older run.
+        if resdic.get('list_order'):
+            _prov['list_order'] = resdic['list_order']
         if not _prov.get('universe_fingerprint'):
             _prov['universe_fingerprint'] = 'unknown-not-stamped'
             _prov['warning'] = ('this run carried no universe stamp; its membership is '
@@ -3015,6 +3040,15 @@ def writeBoAggToCSV(fb_df, mscore, cscore, baseurl, api_key, ntopagg, fname_AggS
         gdg.bar_print(f'WARNING: imputed_weight_share not added to {fname_AggScoretop} '
                       f'({type(_ie).__name__}: {_ie}); CSV otherwise unaffected.')
 
+    #  THE SCORE THAT SETS THE ORDER, AND AggScore AS INFORMATION (list_order, 2026-12-22).
+    #  This file never carried any of them.  Not when AggScore itself is the order, so an
+    #  OLD_FILTER3 file is unchanged.  Mapped on `source`, as every column after the merge is.
+    if lo.agg_is_information(fbdf_tocsv):
+        _ord = fbdf_tocsv.set_index('source')
+        for _oc in (*lo.score_columns(fbdf_tocsv), 'AggScore'):
+            BoComp_tocsv[_oc] = BoComp_tocsv['source'].map(_ord[_oc])
+        BoComp_tocsv['order_basis'] = lo.basis_text(fbdf_tocsv)
+
     # UNIVERSE STAMP IN THE RANKED CSV ITSELF (2026-08-03), not only in the sidecar.
     # This is the artifact most often read standalone, and its FILENAME carries only a
     # universe name whose meaning changed on 2026-08-02 -- so a reader comparing two
@@ -3438,6 +3472,20 @@ def createPresentation(finalBoRank_df, mscore, cscore, baseurl, api_key, topn, f
         if _cr_x is None:
             _cr_absent.append(symb)
         ws.cell(row=psdf_row + 1, column=psdf_col + 6).value = _xl_num(_cr_x)
+
+        #  WHAT ORDERS THESE PAGES (`list_order`); nothing when AggScore does, as before.
+        if lo.agg_is_information(finalBoRank_df):
+            _why, _warn = lo.fallback_reason(finalBoRank_df), lo.data_warning(finalBoRank_df)
+            _own = finalBoRank_df[finalBoRank_df['source'] == symb].iloc[0]
+            for _r, _k, _t in ((3, 'List order', lo.basis_text(finalBoRank_df).split('; FALLBACK')[0].split('; WARNING')[0]),
+                               (4, 'FALLBACK', _why and 'new filter 3 could not be computed: ' + _why),
+                               (4, 'WARNING', _warn and 'unusually many blanks: ' + _warn),
+                               *((8 + _i, _k, _t) for _i, (_k, _t) in enumerate(lo.nf3.in_words(_own).items()))):
+                if _t:
+                    ws.cell(row=psdf_row + _r, column=psdf_col).font = bold_font
+                    ws.cell(row=psdf_row + _r, column=psdf_col).value = _k
+                    #  Excel's widest column is 255, and `resize_columns` sizes to the text.
+                    ws.cell(row=psdf_row + _r, column=psdf_col + 1).value = _t[:250]
 
         ws.cell(row=psdf_row + 5, column=psdf_col).font = bold_font
         ws.cell(row=psdf_row + 5, column=psdf_col).value = 'Rating Recommendation'

@@ -348,3 +348,14 @@ def test_the_stamped_reports_the_suite_DOES_produce_are_named_correctly():
 def inspect_source(fn):
     import inspect
     return inspect.getsource(fn)
+
+
+def test_a_different_flag_filter_count_per_anchor_is_not_a_disagreement():
+    """The flag filter (2026-12-21) drops a different number of names at each anchor; that read as
+    "MIXED -- anchors disagree".  Filtered against unfiltered must still read MIXED."""
+    f = _VETOED + "; FLAG-FILTERED (%d dropped, no refill)"
+    same = bs.of({"a": {"basis": f % (2056, 10)}, "b": {"basis": f % (1900, 7)}})
+    assert same.startswith("VETOED (stage-1 solvency gate applied); FLAG-FILTERED (no refill) -- 2 anchor(s)")
+    assert "a=2056, b=1900" in same and bs.tag(same) == "VETOED"
+    mixed = bs.of({"a": {"basis": f % (2056, 10)}, "b": {"basis": _VETOED % 1900}})
+    assert mixed.startswith("MIXED") and bs.tag(mixed) == "MIXED"

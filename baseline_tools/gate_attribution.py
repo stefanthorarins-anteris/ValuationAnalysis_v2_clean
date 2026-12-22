@@ -610,9 +610,13 @@ def run_in_pipeline(dmdic, merged, registry, price_source, per_anchor_vetoed, lo
     log("[gate-attr] re-ranking %s with the Stage-1 veto OFF (counterfactual) ..."
         % ", ".join(wanted))
     inputs = dhg.inputs_from_memory(dmdic, merged, registry, log)
+    #  THE SAME ORDER AS THE VETOED PASS.  An un-vetoed ranking defaults to AggScore order; left
+    #  so, the difference would mix the gate with the change of score.
+    import list_order as lo
     unvetoed = dhg.rank_all_anchors(inputs, log, weights=weights, carve=carve,
                                     exchange_filter=exchange_filter, stage1_veto=False,
-                                    anchors=wanted)
+                                    anchors=wanted,
+                                    general_order=lo.setting() if weights == "default" else None)
     res = attribute(per_anchor_vetoed, unvetoed, price_source, anchors=wanted,
                     spotlight=spotlight)
     print("\n" + format_report(res), flush=True)

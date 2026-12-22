@@ -9,6 +9,8 @@ LIVE / DECISIONAL stage order (drives the emitted top-20):
   4. carve partition + issuer-dedup (carveOut) -> per-cohort pools
   5. Stage-2 AggScore  (postBo -> postBoRank.postBoScoreRanking, mu weights)
                                             -> general top-20 + 5 cohort side-lists
+     (the general list's published order is list_order.GENERAL_ORDER, by default the new
+      filter 3; AggScore is then information)
   6. forensic / moat / manipulation decoration (forensicFlags, detectManipulation)
   7. emit postRank pickle + presentation + append-only pick-log (pick_log)
 

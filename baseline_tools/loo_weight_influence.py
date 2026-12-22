@@ -29,6 +29,8 @@ DEPLOYED functions from the saved raw metric matrix onward:
 
 verify_baseline() asserts this reproduces resdic[postRank] EXACTLY (identical source
 order, |dAggScore| = 0) before any perturbation is applied.  It aborts otherwise.
+So it needs a run saved in the OLD FILTER 3 order (`list_order.OLD_FILTER3`); on any other run
+it says so and stops.
 
 PRE- OR POST-WINSORIZATION?
 ---------------------------
@@ -133,6 +135,13 @@ def score(raw, W, cdxtop, names, quiet=True):
 
 def verify_baseline(resdic, raw, W, cdxtop, names):
     """HARD GATE: the replay must reproduce the deployed postRank exactly."""
+    import list_order as lo
+    if lo.agg_is_information(resdic["postRank"]):
+        raise SystemExit("THIS TOOL NEEDS A RUN SAVED IN THE OLD FILTER 3 (AggScore) ORDER. The "
+                         "general list in this file was published by another score (%s), so the "
+                         "Stage-2 weights did not set its order. Re-run the scorer with "
+                         "list_order.GENERAL_ORDER = %r and pass that file."
+                         % (lo.basis_text(resdic["postRank"]), lo.OLD_FILTER3))
     dep = resdic["postRank"].reset_index(drop=True)
     got = score(raw, W, cdxtop, names)
     same_order = list(dep["source"]) == list(got["source"])

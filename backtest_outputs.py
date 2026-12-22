@@ -981,7 +981,8 @@ def save_stock_picks(output_folder, postrank_df, ols_reranked_df=None):
     # same misrepresentation this change exists to remove.  The real Stage-1 BoScore lives in
     # resdic['BoScore_df'], which this function does not receive; if it is wanted here it must
     # be passed in, not scavenged from postRank.
-    _SCORE_COLS = ['AggScore', 'rankOfRanks', 'rankOfRanks_diag']
+    #  The first two are present only when they set the published order (`list_order`).
+    _SCORE_COLS = ['nf3_score', 'stage1Score', 'AggScore', 'rankOfRanks', 'rankOfRanks_diag']
     _WEIGHTED_METRICS = ['Altman-Z', 'Piotroski', 'CycleHeat',
                          'grahamNumberToPrice', 'earnYield', 'returnOnEquity']
     # moatScore is NOT weighted: it is merged into postRank at Sbocker.py:467, AFTER
@@ -1347,7 +1348,7 @@ def generate_html_report(output_folder, results_dict, stock_picks_df=None, ols_r
         html_parts.append(f"""
     <h2>OLS Analysis: Top 100 PostRank Stocks</h2>
     <div class="metric-box" style="background-color:#fff3cd;border-left:4px solid #ffc107;">
-        <p><strong>CAUTION:</strong> This analysis uses TODAY's top picks (selected by AggScore) and 
+        <p><strong>CAUTION:</strong> This analysis uses TODAY's top picks (the published general list) and
         measures their HISTORICAL returns. This has look-ahead bias - we're selecting today's winners
         and seeing how they performed in the past. Use the Cohort Analysis above for proper point-in-time evaluation.</p>
     </div>

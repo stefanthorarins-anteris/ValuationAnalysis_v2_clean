@@ -52,6 +52,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scoringWeights as sw
 import stage2_metrics as sm
 import flag_filter
+import list_order
+import new_filter3 as nf3
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(message)s')
@@ -376,7 +378,7 @@ def dollar_volume_cell(v):
     return cell
 
 
-def data_coverage_cell(imputed_share):
+def data_coverage_cell(imputed_share, agg_sets_order=True):
     """How much of this name's score was MEASURED rather than imputed.
 
     STATED AS COVERAGE, NOT AS A VERDICT.  The underlying number is
@@ -391,13 +393,17 @@ def data_coverage_cell(imputed_share):
     2026-08-13 top-100, STRT (93.2% imputed) and PET.TO (90.0%) are both tagged `clean`.  That
     tag describes the FORENSIC checks and is orthogonal to coverage; a reader who takes
     `clean` as "well-understood" is making an inference the tag never offered.
+
+    `agg_sets_order=False` on a name whose list is not in AggScore order (`list_order`): the
+    fills then sit in AggScore and not in the rank, and the tooltip says that instead.
     """
     s = safe_float(imputed_share)
     if np.isnan(s):
         return '—'
     measured = max(0.0, min(1.0, 1.0 - s))
     title = ('Share of this name\'s SCORING WEIGHT that came from real measured metrics. The '
-             'remainder was imputed at the pool median by the missing-data fill, so the rank '
+             'remainder was imputed at the pool median by the missing-data fill, so '
+             + ('the rank ' if agg_sets_order else 'AggScore (information only) ') +
              'rests on it. Independent of `forensicTag`: a name can be forensically `clean` '
              'and still be ~90% imputed -- the tag describes the forensic checks only. '
              'Source: MissingDataFillReport (imputed_weight_share).')
@@ -493,6 +499,45 @@ def flag_filter_banner(report):
             'this run\'s other artifacts.</div></div>')
 
 
+def list_order_banner(postrank_df):
+    """Run-level card saying what orders the general list, when that is not AggScore
+    (Stefán, 2026-12-22; `list_order`).  '' on an AggScore-ordered run -- the old filter 3, or
+    any older run -- so those decks are unchanged."""
+    if not list_order.agg_is_information(postrank_df):
+        return ''
+    info = list_order.summary(postrank_df)
+    if list_order.order_of(postrank_df) == list_order.NEW_FILTER3:
+        rule = ('The general list is in <strong>new filter 3</strong> order, highest first (ties: '
+                'stage-1 score, then ticker). The score is the plain average of three places '
+                'within the list: the stage-1 score; how well the worst recent year still pays for '
+                'the business together with cash paid to owners; and what we want to see, in this '
+                'order: moat, free cash flow, little debt left after a bad year, earnings. ')
+        missing = info['names_with_a_missing_measure']
+        if missing:
+            rule += (f'{len(missing)} name(s) lack data for a measure and took the middle rank '
+                     'for it: ' + escape(', '.join(missing)) + '. ')
+        blanks = list_order.data_warning(postrank_df)
+        if blanks:
+            rule += ('<strong>WARNING: unusually many blanks in the data behind this score</strong> ('
+                     + escape(blanks) + '). ')
+        effect = 'shown but do not move any general name'
+    else:
+        effect = ('shown; AggScore only breaks ties, so they can move a general name only against '
+                  'names with the same stage-1 score')
+        rule = ('The general list is in <strong>stage-1 score</strong> order, highest first '
+                '(ties: AggScore, then ticker). ')
+        why = list_order.fallback_reason(postrank_df)
+        if why:
+            rule = ('<strong>FALLBACK: the new filter 3 score could not be computed</strong> ('
+                    + escape(why) + '). ' + rule)
+    return ('<div class="industry-counter"><span class="ic-head">List order</span> '
+            + rule + '<strong>AggScore is information only</strong>'
+            + ('' if effect.startswith('shown but') else ' apart from ties') + ': '
+            'its metrics, weights, single-metric cap and soft penalties '
+            f'({info["n_with_soft_penalty"]} of {info["n_names"]} general names carry one) are '
+            f'{effect}. The category lists are still ordered by AggScore.</div>')
+
+
 def flag_filter_warning(report, ticker):
     """Per-name data-gap warning line for a page, '' when the name has none (or there is no
     filter report).  A WARNING, not a reason: the name stayed in."""
@@ -517,7 +562,9 @@ def suspicious_figures_warning(report, ticker):
     lines = (report.get('lines') or {}).get(ticker)
     if not lines:
         return ''
-    items = ''.join(f'<div>Check this figure: {escape(str(l))}</div>' for l in lines)
+    #  The detector's last line can be "and N more in the ... CSV", which is not a figure.
+    items = ''.join('<div>%s%s</div>' % ('' if re.match(r'and \d+ more\b', str(l)) else
+                                         'Check this figure: ', escape(str(l))) for l in lines)
     #  Point to the CSV only when it was written (review L4).
     where = (' All findings are in SuspiciousFigures_&lt;date&gt;.csv.' if report.get('csv')
              else ' The SuspiciousFigures CSV could not be written this run.')
@@ -3250,6 +3297,101 @@ class PresentationBuilder:
             return {}
         return row.iloc[0].to_dict()
 
+    @staticmethod
+    def _stage1_score_html(row):
+        """The stage-1 score, on a general page of a stage-1-ordered run; '' otherwise (under the
+        new filter 3 it is one of the parts, see `_new_filter3_html`)."""
+        s1 = safe_float(row.get(list_order.STAGE1_COLUMN, np.nan))
+        if np.isnan(s1) or not np.isnan(safe_float(row.get(nf3.SCORE, np.nan))):
+            return ''
+        why = row.get(list_order.FALLBACK_COLUMN)
+        why = (f'; FALLBACK, the new filter 3 score could not be computed: {escape(why)}'
+               if isinstance(why, str) and why else '')
+        return (f'<span><strong>Stage-1 score:</strong> {s1:.3f} '
+                f'<span class="pctile">(sets the order{why})</span></span>\n                ')
+
+    def _reporting_currency(self, ticker):
+        """The currency of the newest statement row, '' when the panel does not say."""
+        cdx = self.get_cdx_for_ticker(ticker)
+        if cdx is None or not len(cdx) or 'reportedCurrency' not in getattr(cdx, 'columns', ()):
+            return ''
+        cur = cdx.loc[pd.to_datetime(cdx['date'], errors='coerce').idxmax(), 'reportedCurrency']
+        return cur if isinstance(cur, str) else ''
+
+    @staticmethod
+    def _new_filter3_html(row, cur=''):
+        """The score that set this name's rank, its three parts and the raw figures, in plain words;
+        '' on a page that the new filter 3 did not order.  `cur` = the reporting currency."""
+        num = lambda c: safe_float(row.get(c, np.nan))
+        total, bad, paid = num(nf3.SCORE), num(nf3.BAD_YIELD), num(nf3.PAID)
+        if np.isnan(total):
+            return ''
+        none = 'no data, middle rank used'
+        #  Never `money_format`'s own dollar sign: statements are in the reporting currency.
+        amount = lambda v: (money_format(v).replace('$', '') + ' '
+                            + (escape(cur) if cur else '(reporting currency)'))
+        year_t = yield_t = none
+        if not np.isnan(bad):
+            year = str(row.get(nf3.BAD_YEAR) or '')
+            raw, adj = num(nf3.BAD_PROFIT), num(nf3.BAD_PROFIT_ADJ)
+            year_t = ((f'to {escape(year)}, ' if year else '')
+                      + f'operating profit {amount(raw)}')
+            if abs(adj - raw) > 0.005 * abs(raw):
+                year_t += f" ({amount(adj)} at today's share count)"
+            yield_t = f'{100 * bad:.1f}%' if np.isfinite(bad) else (
+                'not a number: the company holds more cash than its whole price; '
+                + ('ranked best, as that year was profitable' if bad > 0
+                   else 'ranked worst, as that year made no profit'))
+        paid_t = none if np.isnan(paid) else (
+            f'{100 * paid:.1f}% of market value' + (' (more shares sold than cash returned)'
+                                                     if paid < 0 else ''))
+        if row.get(nf3.PAID_STATUS) == nf3.NOT_REPORTED and not np.isnan(paid):
+            paid_t = 'not reported (counted as 0 in the score)'
+        paid_title = 'Dividends plus buybacks minus shares issued, last year'
+        if num(nf3.MINORITY_SHARE) > nf3.MINORITY_NOTE_ABOVE:
+            paid_title += ('. It can include cash paid to other shareholders of subsidiaries: '
+                           'minority interest is '
+                           f'{100 * num(nf3.MINORITY_SHARE):.0f}% of market cap')
+        note = str(row.get(nf3.CASH_NOTE) or '')
+        if note:
+            paid_t += (f' <span class="pctile">(note: {escape(note)}; information only, no effect '
+                       'on the score)</span>')
+        titles = {
+            'Moat': 'A return and a margin that a bad year did not take away, over up to 5 years',
+            'Free cash flow yield': 'The median yearly free cash flow against the same full price',
+            'Debt left after a bad year': 'Debt minus cash, minus what is left of the worst year\'s '
+                                          'operating profit after last year\'s interest'}
+        return (
+            '<div class="meta-row">'
+            f'<span><strong>New filter 3 score:</strong> {total:.3f} '
+            '<span class="pctile">(sets the order; average of the three places, 1.00 = best in the '
+            'list)</span></span>'
+            f'<span><strong>Place on stage-1 score:</strong> {num(nf3.STAGE1_PCT):.2f} <span class="pctile">'
+            f'(raw {num(list_order.STAGE1_COLUMN):.3f})</span></span>'
+            f'<span><strong>Place on worst year and cash to owners:</strong> {num(nf3.JOINT_PCT):.2f}</span>'
+            '<span title="Moat counts most, then free cash flow yield, then debt, then earnings (the '
+            'worst-year yield)"><strong>Place on moat, free cash flow, debt and earnings:</strong> '
+            f'{num(nf3.PRIORITY_PCT):.2f}'
+            '</span></div><div class="meta-row">'
+            '<span title="The year with the lowest operating profit of up to 5 full years, each '
+            f'at today\'s share count"><strong>Worst year:</strong> {year_t}</span>'
+            '<span title="That profit against market cap plus debt plus minority interest minus '
+            f'cash"><strong>Its yield on the full price:</strong> {yield_t}</span>'
+            f'<span title="{paid_title}">'
+            f'<strong>Cash paid to owners last year:</strong> {paid_t}</span></div>'
+            '<div class="meta-row">'
+            + ''.join(f'<span title="{escape(titles[k])}"><strong>{escape(k)}:</strong> {escape(t)}</span>'
+                      for k, t in nf3.in_words(row).items() if k in titles) + '</div>\n            ')
+
+    @staticmethod
+    def _agg_info_note(row):
+        """The 'information only' label beside AggScore on the same pages; '' otherwise."""
+        if np.isnan(safe_float(row.get(list_order.STAGE1_COLUMN, np.nan))):
+            return ''
+        return ' <span class="pctile">(information only%s)</span>' % (
+            ', does not set the order' if not np.isnan(safe_float(row.get(nf3.SCORE, np.nan)))
+            else ', except that it breaks ties in the order')
+
     def section_a_identity(self, ticker, rank):
         """Section A: Identity & orientation."""
         name, exchange, sector = self.get_ticker_info(ticker)
@@ -3260,6 +3402,11 @@ class PresentationBuilder:
             return ""
 
         agg_score = row.get('AggScore', '—')
+        #  WHICH SCORE SET THIS NAME'S RANK (`list_order`).  Both '' on a row ordered by
+        #  AggScore: a category side list, the old filter 3, an older run.
+        stage1_html = self._stage1_score_html(row)
+        nf3_html = self._new_filter3_html(row, self._reporting_currency(ticker))
+        agg_note = self._agg_info_note(row)
 
         # PRICE -- SOURCED FROM THE AggScore CSV AND LABELLED WITH ITS CURRENCY.
         # It used to read `row.get('price')` off postRank, WHICH HAS NO SUCH COLUMN, so this
@@ -3334,12 +3481,12 @@ class PresentationBuilder:
                 <span title="{escape(freq_title)}"><strong>Reporting:</strong> {escape(freq_label)}{freq_tag}</span>
             </div>
             <div class="meta-row">
-                <span><strong>AggScore:</strong> {ratio_format(agg_score, 1)} {orient_chip('AggScore')}</span>
+                {stage1_html}<span><strong>AggScore:</strong> {ratio_format(agg_score, 1)} {orient_chip('AggScore')}{agg_note}</span>
                 <span><strong>Rank:</strong> {rank} <span class="pctile">(1 = top pick)</span></span>
                 <span><strong>Nav Bucket:</strong> {nav_bucket}</span>
                 <span><strong>FMP Rating:</strong> {rating}</span>
             </div>
-            {flag_filter_warning(self.data.get('flag_filter'), ticker)}{suspicious_figures_warning(self.data.get('suspicious_figures'), ticker)}{self._yahoo_block(ticker)}
+            {nf3_html}{flag_filter_warning(self.data.get('flag_filter'), ticker)}{suspicious_figures_warning(self.data.get('suspicious_figures'), ticker)}{self._yahoo_block(ticker)}
             <div class="editable">
                 <label>Why is this cheap? ____________________________________________</label>
             </div>
@@ -3409,12 +3556,14 @@ class PresentationBuilder:
         # is 93% imputed and concluding the name is well-understood. The two facts have to be
         # adjacent for the reader to see they are different facts. NOT styled like the
         # forensic tag (which is red-on-white by class) -- see `data_coverage_cell`.
-        coverage = data_coverage_cell(self.agg_val(ticker, 'imputed_weight_share'))
+        agg_note = self._agg_info_note(row)
+        coverage = data_coverage_cell(self.agg_val(ticker, 'imputed_weight_share'),
+                                      agg_sets_order=not agg_note)
 
         html = f"""
         <div class="section-b banner">
             <div class="score-banner">
-                <span class="score-item"><strong>AggScore:</strong> {ratio_format(agg_score, 1)} {orient_chip('AggScore')}</span>
+                <span class="score-item"><strong>AggScore:</strong> {ratio_format(agg_score, 1)} {orient_chip('AggScore')}{agg_note}</span>
                 <span class="score-item"><strong>MoatScore:</strong> {ratio_format(moat_score, 1)} {orient_chip('moatScore')}</span>
                 <span class="score-item forensic"><strong>Forensic:</strong> {forensic_tag}</span>
                 <span class="score-item"><strong>Score coverage:</strong> {coverage}</span>
@@ -4083,6 +4232,7 @@ class PresentationBuilder:
                    #  composition facts about the pool the reader is looking at.
                    + veto_scope_banner(self.data.get('stage1_veto'))
                    + flag_filter_banner(self.data.get('flag_filter'))
+                   + list_order_banner(postrank_df)
                    + suspicious_figures_banner(self.data.get('suspicious_figures'))
                    + self._icon_legend())
         if banded:
@@ -4192,6 +4342,9 @@ class PresentationBuilder:
 
     def _icon_legend(self):
         """Small self-documenting legend for the verdict icons + flag confidence tiers."""
+        _info = list_order.agg_is_information((getattr(self, 'data', None) or {}).get('postrank_df'))
+        _cov = ('AggScore (which sets the rank on the category lists only)' if _info
+                else 'the rank')
         return (
             '<div class="icon-legend">'
             '<strong>Legend —</strong> '
@@ -4234,7 +4387,7 @@ class PresentationBuilder:
             'a high figure earns no positive marker — liquidity is not merit, and this filter '
             'deliberately looks for neglected names — but an amber <span class="flag AMBER">'
             'thin market</span> marks a name you may not be able to size or exit. '
-            '<em>Score coverage</em> is how much of the rank rests on MEASURED metrics rather '
+            f'<em>Score coverage</em> is how much of {_cov} rests on MEASURED metrics rather '
             'than imputed fills; low coverage means we know little about the name, and is '
             'independent of the forensic tag.</div>'
             '</div>')

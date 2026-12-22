@@ -113,10 +113,21 @@ def na1_symbols(tickers_df):
 
 
 def _sort_newest_first(df):
-    """Production relies on newest-first ingestion order for .head(nq); enforce it."""
+    """Production relies on newest-first ingestion order for .head(nq); enforce it.
+
+    `date` is snapped to a quarter start, so two reports of one company can share it (177 names
+    on the 2026-08-31 panel, SNA for one).  `periodEndDate` then puts the newer one first; a
+    frame without that column (BoMetric) keeps its stored order inside a tie.
+
+    THE BACKTEST ONLY.  The live path (postBoRank's and calcScore's own sorts) orders by `date`
+    alone; on the 2026-12-15 panel no company has two rows on one date."""
     d = df.copy()
     d["date"] = pd.to_datetime(d["date"], errors="coerce")
-    return d.sort_values(["source", "date"], ascending=[True, False])
+    if "periodEndDate" not in d.columns:
+        return d.sort_values(["source", "date"], ascending=[True, False])
+    return (d.assign(_pe=pd.to_datetime(d["periodEndDate"], errors="coerce"))
+            .sort_values(["source", "date", "_pe"], ascending=[True, False, False])
+            .drop(columns="_pe"))
 
 
 # --------------------------------------------------------------------------- #
@@ -311,7 +322,7 @@ def reproduce_pit_top(dmdic, D, na1_only=True, nq_stage1=8, nq_stage2=16,
                       boscore_noise=0.0, price_noise_frac=0.0, rng=None,
                       universe_override=None, weight_override=None,
                       dedup_issuers=True, apply_stage1_veto=False,
-                      apply_flag_filter=None):
+                      apply_flag_filter=None, general_order=None):
     """Full PIT reproduction as-of date D. Returns a result dict.
 
     Controlled-noise hooks (for the churn diagnostic, both default OFF):
@@ -405,6 +416,16 @@ def reproduce_pit_top(dmdic, D, na1_only=True, nq_stage1=8, nq_stage2=16,
                         shipped configuration (both switches ON).  Vetoed callers
                         (`depth_horizon_grid`, `skill_baseline` with the veto) now get
                         filtered numbers, stamped FLAG-FILTERED in `basis` (review L5).
+
+    general_order : the production LIST ORDER (`list_order`, 2026-12-22), one of its three
+                        settings.  DEFAULT None = follow the production basis, exactly like
+                        `apply_flag_filter`: `list_order.GENERAL_ORDER` on the vetoed path,
+                        AggScore on the un-vetoed legacy path, which stays bit-for-bit
+                        unchanged.  When it is not OLD_FILTER3, `postRank`, `pool_after_norm`,
+                        `top20_predupe` and `top20` are all in that order, `basis` names it, and
+                        `aggscore_order` keeps Stage-2's own order.  The stage-1 score used is
+                        the one that made the cut, `boscore_noise` included; the new filter 3
+                        reads `cdx_pit`, so only rows public at D.
     """
     D = pd.Timestamp(D)
     if rng is None:
@@ -524,6 +545,21 @@ def reproduce_pit_top(dmdic, D, na1_only=True, nq_stage1=8, nq_stage2=16,
         [psm_norm[psm_norm.columns.difference(weighted.columns)], weighted], axis=1)
     postRank = pbr.getAggScore(psmdf_norm)
 
+    #  ---- THE PUBLISHED ORDER -- production position: after AggScore, before the dedup ----
+    import list_order as lo
+    if general_order is None and not apply_stage1_veto:
+        general_order = lo.OLD_FILTER3
+    general_order = lo.setting(general_order)
+    aggscore_order = None
+    if general_order != lo.OLD_FILTER3:
+        aggscore_order = postRank["source"].tolist()
+        ref = (lo.build_reference(BoScore_df, BoS_top["source"].tolist(), cdx_pit)
+               if general_order == lo.NEW_FILTER3 else ())
+        postRank = lo.publish(postRank, lo.stage1_scores(BoS_top), general_order, *ref)
+        basis = "%s; %s" % (basis, "NEW FILTER-3 ORDER" if lo.order_of(postRank) == lo.NEW_FILTER3
+                            else "STAGE-1 ORDER" + (" (FALLBACK: new filter 3 failed)"
+                                                    if lo.fallback_reason(postRank) else ""))
+
     ranked_sources = postRank["source"].tolist()
     top20_predupe = ranked_sources[:topn_final]
     dedup_dropped = []
@@ -569,6 +605,9 @@ def reproduce_pit_top(dmdic, D, na1_only=True, nq_stage1=8, nq_stage2=16,
         #  Only when the filter ran, so an unfiltered result dict is unchanged.
         out["flag_filter"] = flag_filter_report
         out["stage2_pool"] = BoS_top["source"].tolist()
+    if aggscore_order is not None:
+        #  Only when AggScore did not set the order, for the same reason.
+        out["aggscore_order"] = aggscore_order
     return out
 
 

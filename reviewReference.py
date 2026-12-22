@@ -53,6 +53,8 @@ import sys
 import numpy as np
 import pandas as pd
 
+import list_order as lo
+
 # The playbook metrics, in ARTIFACT-1 column order.  Every one is currency-INVARIANT.
 # This IS the allow-list: ARTIFACT 2/3 only ever touch these, so absolute-currency /
 # currency-denominated scorer inputs (price, marketCap, EPStoEPSmean, marketCapRevQuants,
@@ -482,7 +484,7 @@ def raw_top_table(top_rank_df, labels, dist_pools, top_raw_pool=None,
     # (below) when present, with a top_rank_df fallback, so it never collides in the
     # merge that follows.
     keep = ['source']
-    for c in ('AggScore', 'rankOfRanks_diag', 'rankOfRanks'):
+    for c in (*lo.score_columns(top_rank_df), 'AggScore', 'rankOfRanks_diag', 'rankOfRanks'):
         if c in top_rank_df.columns and c not in keep:
             keep.append(c)
     out = top_rank_df[keep].copy().reset_index(drop=True)
@@ -492,6 +494,9 @@ def raw_top_table(top_rank_df, labels, dist_pools, top_raw_pool=None,
         out.insert(1, 'carve_label', out['source'].map(labels).fillna('general'))
     else:
         out.insert(1, 'carve_label', '(pre-carve)')
+    #  Which score ordered the rows, and why if it is a fallback; absent when it is AggScore.
+    if lo.agg_is_information(top_rank_df):
+        out['order_basis'] = lo.basis_text(top_rank_df)
 
     # RAW playbook metric values, joined from the general raw pool by source.
     metrics_present = _present_metrics(general_raw)
@@ -710,6 +715,15 @@ def _basis_row(df):
             legend[c] = '__METRIC_BASIS__'
         else:
             legend[c] = METRIC_BASIS.get(c, _METRIC_BASIS_DEFAULT)
+    if lo.agg_is_information(out):
+        #  `list_order`: the columns are there only when AggScore does not order the rows.
+        legend['AggScore'] = 'stage-2 score; INFORMATION ONLY, it only breaks ties in the order'
+        legend['order_basis'] = 'what sets the order of the rows'
+        legend['stage1Score'] = 'stage-1 score; SETS the order of the rows'
+        if lo.order_of(out) == lo.NEW_FILTER3:
+            legend['AggScore'] = 'stage-2 score; INFORMATION ONLY, does not set the order'
+            legend['stage1Score'] = 'stage-1 score; one of the three parts, and the tie-break'
+            legend.update(lo.nf3.LEGEND)
     legend_row = pd.DataFrame([legend], columns=out.columns)
     note = {c: ('' if c != 'source' else _METRIC_BASIS_HTML_NOTE) for c in out.columns}
     return pd.concat([out, legend_row, pd.DataFrame([note], columns=out.columns)],

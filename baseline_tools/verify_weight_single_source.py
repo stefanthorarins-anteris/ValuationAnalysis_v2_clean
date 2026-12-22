@@ -173,6 +173,9 @@ def main():
     print("  RETIRED -- NO PROOF IS RUN, AND NO VERDICT IS EMITTED.")
     print("=" * 78)
     print("  %s" % _RETIRED_REASON.replace("\n", "\n  "))
+    print("  If it is ever un-retired: it needs a run saved in the OLD FILTER 3 (AggScore) order,\n"
+          "  list_order.GENERAL_ORDER = 'old_filter3'. Since 2026-12-22 the general list is\n"
+          "  published by another score, and its name-order check cannot hold on such a run.")
     print("=" * 78 + "\n", flush=True)
     #  EXIT 0, deliberately.  A retired harness has not FAILED -- returning non-zero would
     #  make it look like a regression to any wrapper that keys off the exit code, which is the
