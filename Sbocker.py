@@ -1326,9 +1326,23 @@ def main():
                 # unset; never raises.
                 tu.copy_artifacts_to_transfer_dir(
                     configdic.get('transfer_dir'), [metric_fname], verbose=True)
+            # THE YEARLY STATEMENTS (Stefan, 2026-12-23), only now that the panel is on disk: two
+            # calls per company, hours in all.  A stop here loses nothing (-yearly_resume), a failure
+            # never costs a company or the run.  Only `vendor_repairs` reads them; a panel without
+            # them works as before.
+            if configdic['period'] == 'quarter':
+                gdf.add_yearly_statements(datandmetricdic, metric_fname if saveBoMetricbool else None,
+                                          configdic, fresh=True)
+                if saveBoMetricbool:
+                    tu.copy_artifacts_to_transfer_dir(
+                        configdic.get('transfer_dir'), [metric_fname], verbose=True)
         else:
             loadmetricdic = {'loadBoMetric': loadBoMetricbool, 'loadBoMetricfname': configdic['loadBoMetricfname']}
             datandmetricdic = utils.loadWrapper('metric', loadmetricdic)
+            # The yearly rows saved beside the panel, or the rest of them with -yearly_resume.  First,
+            # because a finished fetch is written back into the panel file, which must stay raw.
+            gdf.add_yearly_statements(datandmetricdic, configdic['loadBoMetricfname'], configdic,
+                                      fetch=bool(configdic.get('yearly_resume')))
             # BASIS CHECK ON THE LOAD PATH (review S10, 2026-07-26).  -loadbometric on a
             # pre-2026-07-19 pickle silently mixes bases: its `price` is the old
             # quarterly-PE derivation (~1/4 of the real price) and its `grahamNumber` is

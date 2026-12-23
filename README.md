@@ -92,6 +92,7 @@ python .\rolling_backtest.py
 
 - `-loadbometric 1`: load saved metrics pickle instead of fetching from API.
 - `-bometricfilename <name>`: specify the metrics pickle to load.
+- `-yearly_resume`: with `-loadbometric 1`: fetch the yearly statements a stopped run did not get to; saved answers are not fetched again.
 - `-loadboresults 1`: load saved results pickle instead of recomputing.
 - `-boresultsfilename <name>`: specify the results pickle to load.
 - `-nrTaT <N>`: limit to the first N tickers processed. A *positional prefix*, not a sample — for a small representative run use `-tickerfilter stock_TEST1` instead (see step 4).

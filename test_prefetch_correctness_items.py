@@ -296,6 +296,8 @@ _PRESENCE_FLAGS = {
     #  assertion, so the NEXT unplanned flag still fails this test -- which is the whole
     #  point of pinning the parser's surface.
     '-force_rebuild_maps',
+    #  ADDED 2026-12-24: `-yearly_resume`, finish the yearly statements of a loaded panel.
+    '-yearly_resume',
 }
 
 

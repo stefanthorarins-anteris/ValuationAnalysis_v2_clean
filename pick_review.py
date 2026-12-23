@@ -257,7 +257,7 @@ def facts(run_dir, tickers):
                     v, rows = nf3._mend_quarter(v, n)
                 v = np.abs(v)
                 if any(i < 5 * n for i in rows):
-                    out.append('  (%s: a quarter that only cancelled the other three is estimated)' % k)
+                    out.append('  (%s: a quarter that only cancelled the ones before it is estimated)' % k)
             year = [v[i * n:(i + 1) * n] for i in range(min(5, len(v) // n))]
             out.append('  %-24s %s' % (k, '  '.join('%12s' % ('-' if not np.isfinite(x) else '%.1f' % (x / 1e6))
                                                    for x in ([y.sum() for y in year] if k in flows

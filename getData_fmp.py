@@ -425,6 +425,279 @@ def get_fundamentals_fmp(Tickers_df, cdx_df, BoMetric_df, baseurl,
                   'panel_fetch_date': datetime.today().strftime('%Y-%m-%d')}
     return resfunddic
 
+#  THE YEARLY STATEMENTS (Stefan, 2026-12-23).  The vendor cuts running yearly totals into quarters
+#  and fails; its yearly figures are the check (`vendor_repairs`, rule year_total).  Two calls per
+#  company, AFTER the quarterly panel has been SAVED (`add_yearly_statements`, called by Sbocker):
+#    * every answer is written to `<panel>_yearly.jsonl` as it arrives, so a crash or Ctrl-C loses
+#      nothing and `-yearly_resume` asks only for what is missing;
+#    * companies come in a fixed mixed order, so that one market's failures are never in a row;
+#    * a statement that is dead or slow, or refused for one market, is skipped there only;
+#    * the whole pass has a time limit, and it stops well before the shared rate-limit breaker trips
+#      (the deliverable stages need it closed).  The run then goes on with what arrived.
+YEARLY_CALLS = (('inc', 'income-statement'), ('cf', 'cash-flow-statement'))
+YEARLY_SECONDS = 0.8                # a call, measured on the 2026-08-31 fetch
+YEARLY_LIMIT = 1.5                  # the pass may take this many times what it should ...
+YEARLY_LIMIT_LEAST = 600            # ... and at least this many seconds
+YEARLY_WAITED = 600                 # seconds waited on 429s within the breaker's window; a call adds 300 at most
+YEARLY_CELL_ROW = 10                # failures in a row of one statement in one market: skipped there
+YEARLY_DEAD_ROW = 30                # ... of one statement in all markets, refusals counted: skipped
+YEARLY_LAST, YEARLY_LAST_FAILS = 100, 25    # time-outs and errors among the last calls of a statement
+YEARLY_SLOW = 3.0                   # seconds a call over the last 100: skipped
+YEARLY_ALL_EMPTY = 200              # companies answered, none with a row: the vendor has nothing
+
+
+def _yearly_kept(body):
+    """Only the compared figures, dates and currency of a raw answer, as numbers or text."""
+    import vendor_repairs as vr
+    figures = vr.YEAR_FIELDS + (vr.FCF,)
+    out = []
+    for r in body:
+        if isinstance(r, dict) and isinstance(r.get('date'), str):
+            row = {f: r[f] for f in ('date', 'period', 'reportedCurrency', 'fillingDate', 'acceptedDate')
+                   if isinstance(r.get(f), str)}
+            row.update({f: r[f] for f in figures if isinstance(r.get(f), (int, float))
+                        and not isinstance(r[f], bool) and np.isfinite(r[f])})
+            out.append(row)
+    return out
+
+
+def _yearly_rows(ticker, inc, cf):
+    """One company's yearly rows from the two answers: the figures `vendor_repairs` compares, each from
+    the statement the quarterly panel takes it from, with currency and filing dates."""
+    import vendor_repairs as vr
+    take = cdic.getDicts()[0]
+    frames = []
+    for key, body in (('inc', inc), ('cf', cf)):
+        df = pd.DataFrame(_yearly_kept(body or []))
+        if not len(df):
+            continue
+        if 'period' in df.columns:
+            df = df[df['period'].astype(str).str.upper().isin(['FY', 'ANNUAL'])]
+        wanted = [f for f in vr.YEAR_FIELDS + (vr.FCF,) if f in take[key] and f in df.columns]
+        about = [f for f in ('reportedCurrency', 'fillingDate', 'acceptedDate') if f in df.columns]
+        frames.append(df[['date'] + about + wanted].drop_duplicates('date').set_index('date'))
+    if not frames:
+        return pd.DataFrame()
+    out = frames[0]
+    for df in frames[1:]:
+        out = out.join(df, how='outer', rsuffix='_cf')
+        for f in ('reportedCurrency', 'fillingDate', 'acceptedDate'):
+            if f + '_cf' in out.columns:
+                out[f] = out[f].fillna(out.pop(f + '_cf'))
+    out = out.reset_index()
+    out.insert(0, 'source', ticker)
+    return out
+
+
+def yearly_path(panel_path):
+    """The file beside a saved panel that collects its yearly answers."""
+    return os.path.splitext(str(panel_path))[0] + '_yearly.jsonl'
+
+
+def read_yearly_answers(path):
+    """{(company, 'inc' or 'cf'): [rows]} from that file; a line cut off by a crash is passed over."""
+    got = {}
+    if path and os.path.exists(path):
+        with open(path, encoding='utf-8') as f:
+            for line in f:
+                try:
+                    x = json.loads(line)
+                    got[(x['source'], x['statement'])] = x['rows']
+                except (ValueError, KeyError, TypeError):
+                    continue
+    return got
+
+
+def yearly_frame(answers):
+    """One frame of yearly rows from the answers, companies in the order they came."""
+    out = []
+    for ticker in dict.fromkeys(s for s, _ in answers):
+        try:
+            rows = _yearly_rows(ticker, answers.get((ticker, 'inc')), answers.get((ticker, 'cf')))
+        except Exception:
+            rows = ()               # that company gets the quarterly rules only
+        if len(rows):
+            out.append(rows)
+    return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
+
+
+class _YearlyHealth:
+    """What the calls of the pass say about each statement, and about each statement in each market."""
+
+    def __init__(self):
+        self.last = {k: [] for k, _ in YEARLY_CALLS}        # [(market, failed, seconds)], refusals left out
+        self.in_a_row = {}
+        self.skip, self.failed = {}, {}
+
+    def skipped(self, key, market):
+        return key in self.skip or (key, market) in self.skip
+
+    def record(self, key, market, failed, refused, seconds):
+        cell, last = (key, market), self.last[key]
+        for k in (key, cell):
+            self.in_a_row[k] = self.in_a_row.get(k, 0) + 1 if failed else 0
+        if failed:
+            self.failed[cell] = self.failed.get(cell, 0) + 1
+        if not refused:
+            last.append((market, failed, seconds))
+            del last[:-YEARLY_LAST]
+        if self.in_a_row[cell] >= YEARLY_CELL_ROW:
+            self.skip[cell] = '%d calls in a row failed' % self.in_a_row[cell]
+            last[:] = [x for x in last if x[0] != market]
+        if self.in_a_row[key] >= YEARLY_DEAD_ROW:
+            self.skip[key] = '%d calls in a row failed' % self.in_a_row[key]
+        elif sum(x[1] for x in last) > YEARLY_LAST_FAILS:
+            self.skip[key] = '%d of the last %d calls failed' % (sum(x[1] for x in last), len(last))
+        elif len(last) == YEARLY_LAST and sum(x[2] for x in last) > YEARLY_SLOW * YEARLY_LAST:
+            self.skip[key] = 'it answers too slowly'
+
+
+def fetch_yearly_statements(symbols, limit, baseurl, api_key, http_get=None, path=None):
+    """(yearly rows of `symbols`, info).  `limit`: the quarters asked for; one year more than they
+    cover is fetched.  `path`: the answers file; what it holds is not asked for again.  info['finished']
+    is False when any answer is missing, so that a resume asks for it; the reasons are in
+    info['stopped'], info['skipped'] and info['failed'].  Raises only KeyboardInterrupt, with every answer in `path`."""
+    import hashlib
+    import vendor_repairs as vr
+    if http_get is None:
+        def http_get(url):
+            return gdg.safe_http_get(url, retries=1, rate_limit_retries=1)
+    clock = gdg.time.monotonic
+    names, years = dict(YEARLY_CALLS), -(-int(limit) // 4) + 1
+    symbols = sorted(dict.fromkeys(symbols), key=lambda s: hashlib.md5(str(s).encode()).hexdigest())
+    answers = {k: v for k, v in read_yearly_answers(path).items() if k[0] in set(symbols)}
+    todo = [(s, k) for s in symbols for k, _ in YEARLY_CALLS if (s, k) not in answers]
+    allowed = max(YEARLY_LIMIT_LEAST, YEARLY_LIMIT * YEARLY_SECONDS * len(todo))
+    print('YEARLY STATEMENTS: %d companies, %d calls to make (%d answers already saved), %d years each; about '
+          '%.1f h, stopped after %.1f h at the latest.' % (
+              len(symbols), len(todo), len(answers), years, YEARLY_SECONDS * len(todo) / 3600,
+              allowed / 3600), flush=True)
+    health, calls, stopped, start = _YearlyHealth(), 0, None, clock()
+    pbar = tqdm(total=len(todo), desc='FMP yearly', unit='call', disable=None, smoothing=0.02,
+                dynamic_ncols=True)
+    out_file = None
+    try:
+        if path:
+            #  a line cut off by a crash must not swallow the next one
+            cut = os.path.exists(path) and os.path.getsize(path) > 0
+            out_file = open(path, 'a', encoding='utf-8', newline='\n')
+            if cut:
+                out_file.write('\n')
+        again = []                  # one more try, at the end, for calls that failed by themselves
+        for queue in (todo, again):
+            for ticker, key in list(queue):
+                market = vr._market(ticker)
+                if health.skipped(key, market):
+                    continue
+                if clock() - start > allowed:
+                    stopped = 'the time limit of %.1f h' % (allowed / 3600)
+                elif gdg.rate_limit_waited() > YEARLY_WAITED:
+                    stopped = 'the vendor is limiting calls'
+                elif len(answers) >= 2 * YEARLY_ALL_EMPTY and not any(answers.values()):
+                    stopped = 'every answer so far was empty'
+                if stopped:
+                    break
+                calls += 1
+                t, waited, status, data = clock(), gdg.rate_limit_waited(), None, None
+                try:
+                    resp = http_get('%sv3/%s/%s?period=annual&limit=%d&apikey=%s'
+                                    % (baseurl, names[key], ticker, years, api_key))
+                    status = resp.status_code
+                    data = resp.json() if status == 200 else None
+                    data = _yearly_kept(data) if isinstance(data, list) else None
+                except Exception:   # never printed: the text may hold the URL
+                    data = None
+                seconds = clock() - t - max(0, gdg.rate_limit_waited() - waited)
+                refused = status is not None and 400 <= status < 500 and status != 429
+                health.record(key, market, data is None, refused, seconds)
+                if data is not None:
+                    answers[(ticker, key)] = data
+                    if out_file:
+                        out_file.write(json.dumps({'source': ticker, 'statement': key, 'rows': data}) + '\n')
+                        out_file.flush()
+                elif queue is todo and not refused:
+                    again.append((ticker, key))
+                pbar.set_postfix_str('failed=%d' % sum(health.failed.values()), refresh=False)
+                pbar.update(n=1)
+            if stopped:
+                break
+    except Exception as e:
+        stopped = 'an error (%s)' % type(e).__name__
+    finally:
+        pbar.close()
+        if out_file:
+            out_file.close()
+    out = yearly_frame(answers)
+    missing = {}                    # {statement: {market: companies without an answer}}
+    for s in symbols:
+        for key, name in YEARLY_CALLS:
+            if (s, key) not in answers:
+                m = missing.setdefault(name, {})
+                m[vr._market(s)] = m.get(vr._market(s), 0) + 1
+    skipped = {('%s, %s' % (names[k[0]], k[1]) if isinstance(k, tuple) else names[k]): why
+               for k, why in health.skip.items()}
+    info = {'companies': int(out['source'].nunique()) if len(out) else 0, 'asked': len(symbols),
+            'calls': calls, 'seconds': clock() - start, 'missing': missing, 'skipped': skipped,
+            'failed': {'%s, %s' % (names[k], m): n for (k, m), n in sorted(health.failed.items())},
+            'stopped': stopped, 'finished': not stopped and not skipped and not missing}
+    print('YEARLY STATEMENTS: %d of %d companies have yearly rows (%d calls, %.0f minutes). Failed calls: %s.'
+          % (info['companies'], len(symbols), calls, info['seconds'] / 60,
+             '; '.join('%s: %d' % x for x in info['failed'].items()) or 'none'), flush=True)
+    if missing:
+        print('%s\n!!! YEARLY STATEMENTS ARE MISSING%s\n!!! No answer for: %s.\n!!! Those companies get the '
+              'quarterly rules only; the run goes on.\n%s' % (
+                  '!' * 78, ': stopped by ' + stopped if stopped else '',
+                  '; '.join('%s %s' % (n, ', '.join('%s %d' % x for x in m.items())) for n, m in missing.items()),
+                  ''.join('!!! Skipped: %s (%s).\n' % x for x in skipped.items()) + '!' * 78), flush=True)
+    return out, info
+
+
+def add_yearly_statements(dmdic, panel_path, configdic, fetch=True, fresh=False):
+    """Give a SAVED panel its yearly statements (`vendor_repairs.YEARLY_KEY`, 'yearly_fetch').
+    fetch=False (an ordinary replay): only what the file beside the panel holds, no call.  `fresh`: a
+    new quarterly fetch, so an answers file of an earlier panel with this name is dropped first.  After
+    a fetch the panel file is replaced by one with the yearly rows in it."""
+    import vendor_repairs as vr
+    path = yearly_path(panel_path) if panel_path else None
+    if not fetch:
+        if vr.YEARLY_KEY not in dmdic:
+            answers = read_yearly_answers(path)
+            if answers:
+                dmdic[vr.YEARLY_KEY] = yearly_frame(answers)
+                print('YEARLY STATEMENTS: %d saved answers read, no call made. If the fetch was cut short, add '
+                      '-yearly_resume to get the rest.' % len(answers), flush=True)
+        return
+    if not fresh and (dmdic.get('yearly_fetch') or {}).get('finished'):
+        print('YEARLY STATEMENTS: this panel already has all of them, nothing to fetch.', flush=True)
+        return
+    resume = ('py -3.13 Sbocker.py -loadbometric 1 -bometricfilename "%s" -yearly_resume' % panel_path
+              if panel_path else None)
+    if path and fresh and os.path.exists(path):
+        os.remove(path)
+    if resume:
+        print('The quarterly panel is saved. If the run stops during the yearly statements, go on with (plus '
+              'the options of this run):\n    ' + resume, flush=True)
+    else:
+        print('WARNING: the panel is not being saved (-savebometric 0), so a stop during the yearly '
+              'statements loses it.', flush=True)
+    try:
+        dmdic[vr.YEARLY_KEY], dmdic['yearly_fetch'] = fetch_yearly_statements(
+            dmdic['cdx_df']['source'].unique(), dmdic.get('nrperiods') or configdic['nrperiods'],  # the panel's own
+            configdic['baseurl'],
+            configdic['api_key'], path=path)
+    except KeyboardInterrupt:
+        if resume:
+            print('\nSTOPPED during the yearly statements; nothing is lost. Go on with:\n    ' + resume, flush=True)
+        raise
+    if panel_path:
+        try:
+            pd.to_pickle(dmdic, str(panel_path) + '.tmp', compression=None)
+            os.replace(str(panel_path) + '.tmp', panel_path)
+        except Exception as e:
+            print('WARNING: the yearly rows could not be added to the panel file (%s); they are in %s.'
+                  % (type(e).__name__, path), flush=True)
+
+
 def _align_statements_by_date(bs, inc, cf, km, fr):
     """R-E cross-statement date-join (design R-E, getData_fmp.py:48).
 

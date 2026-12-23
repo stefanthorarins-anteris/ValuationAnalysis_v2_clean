@@ -11,6 +11,15 @@ into the run's dictionary at the very end.  The saved Bometric panel keeps the v
 `suspicious_figures` is given the frame from BEFORE the repairs: it reports on the vendor.
 
 RULES (thresholds beside the code; measured in reports/vendor-errors-2026-12-23/README.md):
+  year_total     FIRST, where the run holds the company's yearly statements (`YEARLY_KEY`; without
+                 them nothing here runs).  The quarters of a finished year are added up against the
+                 yearly figure.  They add up: no other rule may move that sum.  They do not, and one
+                 quarter explains it (it holds the running year, cancels the quarters before it, has
+                 its sign turned; for half-yearly filers a halved row): that quarter becomes the year
+                 minus the others, PROVEN BY THE YEAR, if some line shows that the year covers all
+                 its quarters and the new figure makes sense for that quarter (`_objection`).
+                 Anything else is a flag with its size
+                 (reports/yearly-check-2026-12-23/README.md).
   half_row       half-yearly filers.  A half-year with half the income statement: revenue 42-58% of
                  the same season the year before AND the year after, profit lines halved with it, a
                  next half that fits, and at least one independent witness.  The halved lines are
@@ -24,8 +33,10 @@ RULES (thresholds beside the code; measured in reports/vendor-errors-2026-12-23/
                  wrong count (it moves too) or right (only the count and the price move).
   payment_mirror dividends, buybacks, share issues, interest: a quarter that is minus the sum of
                  the quarters before it in its fiscal year (the vendor's year-to-date figure was
-                 missing).  When the next quarter holds the whole year, the year's own arithmetic
-                 gives both.  Otherwise an ESTIMATE, said so (`_missing_payment`).
+                 missing).  When the next quarter can hold the whole year to date, that amount is
+                 taken out there.  Always an ESTIMATE, said so: that quarter may be right as it is
+                 (MCK 2025-09), and even where the sum of the year is right, the split between the
+                 two quarters is assumed.  Else `_missing_payment`.
   payment_repeat dividends, buybacks: a quarter that repeats the sum of the quarters before it,
                  where at least 3 earlier years all show no payment in that quarter -> 0.
 FLAG ONLY: a halved newest half-year (no later season to prove it), halved cash flow with a full
@@ -51,6 +62,7 @@ import numpy as np
 import pandas as pd
 
 import reporting_period as rp
+import suspicious_figures as sf
 
 ENABLED = True
 COLUMN = 'vendorRepairs'            # per row: 'field:rule; field:rule', '' when untouched
@@ -60,11 +72,14 @@ CSV_NAME = 'VendorRepairs_%s.csv'
 YEARS = 5                           # the longest history a score reads
 
 HALF, SHARES, MIRROR, REPEAT = 'half_row', 'share_count', 'payment_mirror', 'payment_repeat'
-REPAIR_RULES = (HALF, SHARES, MIRROR, REPEAT)
+YEAR = 'year_total'
+YEARLY_KEY = 'yearly_statements'    # the run's yearly rows (getData_fmp.fetch_yearly_statements)
+REPAIR_RULES = (YEAR, HALF, SHARES, MIRROR, REPEAT)
 HALF_NEWEST, HALF_CASH, SBC, PROFILE = ('half_row_newest', 'half_cash_flow', 'pay_in_shares',
                                         'profile_shares')
+YEAR_SMALL = 'year_total_minor'     # CSV only: small, in no score, or the yearly figure is no use
 REPAIR, FLAG = 'REPAIR', 'FLAG'
-PROVEN, ESTIMATE = 'proven', 'estimate'
+PROVEN, ESTIMATE, BY_YEAR = 'proven', 'estimate', 'proven by the year'
 COLUMNS = ['status', 'source', 'period_end', 'date', 'row', 'rule', 'field', 'vendor_value',
            'value_used', 'kind', 'proof', 'also_moved']
 
@@ -88,7 +103,7 @@ WORDS = {REV: 'revenue', COGS: 'cost of revenue', GP: 'gross profit', OPI: 'oper
          CFO: 'operating cash flow', CAPEX: 'capital spending', FCF: 'free cash flow',
          CFF: 'financing cash flow', DIV: 'dividends', BUY: 'buybacks', ISSUED: 'share issues',
          PAYSH: 'pay in shares'}
-RULE_WORDS = {HALF: 'half-year row', SHARES: 'share count', MIRROR: 'mirrored payment quarter',
+RULE_WORDS = {YEAR: 'yearly figure', HALF: 'half-year row', SHARES: 'share count', MIRROR: 'mirrored payment quarter',
               REPEAT: 'repeated payment', HALF_NEWEST: 'newest half-year may be half',
               HALF_CASH: 'cash flow may be half', SBC: 'pay in shares missing',
               PROFILE: 'share count against the profile'}
@@ -128,7 +143,9 @@ class _Company:
         self.month = np.array([p.year * 12 + p.month if pd.notna(p) else np.nan for p in pe])
         self.ends = rp.period_end_month(g['periodEndDate'] if 'periodEndDate' in g.columns
                                         else [None] * self.n, g['date']).tolist()
+        self.pe = list(pe)
         self.records, self.marks, self.per_share_moves = [], {}, set()
+        self.years = []             # the finished years that could be compared (`_years`)
 
     def a(self, f):
         return self.v[f] if f in self.v else np.full(self.n, np.nan)
@@ -139,8 +156,8 @@ class _Company:
     def set(self, i, f, value, rule, proof, estimate=False):
         if f not in self.v or not np.isfinite(value) or value == self.v[f][i]:
             return
-        self.records.append({**self._rec(REPAIR, i, rule, f, self.v[f][i], value, proof),
-                             'kind': ESTIMATE if estimate else PROVEN})
+        kind = ESTIMATE if estimate else BY_YEAR if rule == YEAR else PROVEN
+        self.records.append({**self._rec(REPAIR, i, rule, f, self.v[f][i], value, proof), 'kind': kind})
         self.v[f][i] = value
         self.marks.setdefault(i, []).append('%s:%s%s' % (f, rule, ':estimate' if estimate else ''))
 
@@ -154,9 +171,31 @@ class _Company:
                 'vendor_value': old, 'value_used': new, 'kind': '', 'proof': proof, 'also_moved': ''}
 
 
+    def fits_the_year(self, changes):
+        """May a pattern rule make these changes, [(row, field, new value)]?  Not where they move a
+        year further from its yearly figure.  A move INSIDE a year leaves its sum alone, so it may."""
+        for y in self.years:
+            for f, total in y['total'].items():
+                move = sum(x - self.at(f, i) for i, g, x in changes if g == f and i in y['rows'])
+                gap = total - self.v[f][y['rows']].sum()
+                if move and abs(gap - move) > abs(gap) + .001 * abs(total):
+                    return False
+        return True
+
+
+    def nearer_the_year(self, i, f, x, than):
+        """Does `x` in row `i` bring its year nearer to the yearly figure than `than` does?"""
+        for y in self.years:
+            if i in y['rows'] and f in y['total']:
+                left = y['total'][f] - self.v[f][y['rows']].sum() + self.at(f, i)
+                return abs(left - x) < abs(left - than)
+        return False
+
+
 def is_estimate(mark, field):
     """Does a row's `COLUMN` text say that `field` is an estimate?"""
-    return isinstance(mark, str) and '%s:%s:estimate' % (field, MIRROR) in mark.split('; ')
+    return isinstance(mark, str) and any('%s:%s:estimate' % (field, rule) in mark.split('; ')
+                                         for rule in (MIRROR, YEAR))
 
 
 def _amt(x):
@@ -174,6 +213,385 @@ def _between(x, lo, hi):
 
 def _div(a, b):
     return a / b if np.isfinite(a) and np.isfinite(b) and b != 0 else np.nan
+
+
+# ---------------------------------------------------------------------------------------------
+#  0. THE YEAR
+# ---------------------------------------------------------------------------------------------
+YEAR_FIELDS = INCOME + (EBITDA, INT, DA, SGA, RND, CFO, CAPEX, CFF, DIV, BUY, ISSUED, PAYSH)
+SIGNS = {REV: 1, SGA: 1, RND: 1, INT: 1, DA: 1, PAYSH: 1, ISSUED: 1, CAPEX: -1, DIV: -1, BUY: -1}
+SAME_END = 10                       # days between the two period ends (52/53-week years)
+YEAR_DAYS = (350, 380)              # to the yearly report before: else the fiscal year was changed
+STEP = {4: (75, 125), 2: (160, 205)}    # days between two reports of a year
+ADDS_UP = 0.01                      # of the yearly figure (or 2 rounding units)
+EXACT, EXACT_MOST = 1e-3, 0.01      # an explanation must fit to 0.1%, or 2 rounding units up to 1%
+STANDS_OUT = 5                      # ... and the gap must be this many times that
+SEEN = 0.05                         # a quarter of 5% of the year would be missed in it
+WHOLE_YEAR = INCOME + (EBITDA, SGA)  # lines that show whether the yearly report covers the year
+LUMPY = (BUY, ISSUED)               # lines without a usual level
+MOST_OF_NEAR = 5                    # a repaired quarter against the largest around it
+OUT_OF_SEASON = 2                   # ... and against the range of its season
+TO_DATE = 2                         # a year to date is this many times the largest of its season
+SCALE = 30                          # a yearly figure this far from its quarters has a wrong scale
+LINES_ADD = 0.01                    # revenue = cost + gross profit; free cash flow = cash - capex
+#  Read by a stage-1 or stage-2 score, the flag filter or new filter 3 (pinned by a test).  A yearly
+#  gap in any other line, or a small one, is in the CSV only.
+SCORED = (REV, GP, OPI, EBT, NI, EBITDA, INT, DA, CFO, CAPEX, DIV, BUY, ISSUED)
+PUBLISHED_AFTER, YEAR_LAG = 10, 120     # days: a filing date this close to the year end is no date
+
+
+CANCELS = 'it only cancels the quarters before it'
+WHOLE = 'it holds the whole year to date (%s)'
+
+
+def published(yearly):
+    """When each yearly row was public: its filing date, unless that is (nearly) the year end itself,
+    as the vendor gives for some markets; then the year end + a long lag."""
+    end = pd.to_datetime(yearly['date'], errors='coerce')
+    out = pd.Series(pd.NaT, index=yearly.index, dtype='datetime64[ns]')
+    for f in ('acceptedDate', 'fillingDate'):
+        if f in yearly.columns:
+            day = pd.to_datetime(yearly[f], errors='coerce')
+            out = out.fillna(day.where(day >= end + pd.Timedelta(days=PUBLISHED_AFTER)))
+    return out.fillna(end + pd.Timedelta(days=YEAR_LAG))
+
+
+def _match_years(c, yearly):
+    """[{'end', 'rows' (newest first), 'yearly' (field -> figure)}] for every finished year that has
+    all its quarters, or both halves, in the panel and in the currency of the yearly report."""
+    out = []
+    ends = pd.to_datetime(yearly['date'], errors='coerce')
+    order = np.argsort(-ends.to_numpy().astype('int64'), kind='stable')
+    for k, o in enumerate(order):
+        end = ends.iloc[o]
+        if pd.isna(end) or (ends == end).sum() != 1:
+            continue
+        if k + 1 < len(order) and pd.notna(ends.iloc[order[k + 1]]) \
+                and not _between((end - ends.iloc[order[k + 1]]).days, *YEAR_DAYS):
+            continue                # a changed fiscal year
+        at = [i for i, p in enumerate(c.pe) if pd.notna(p) and abs((p - end).days) <= SAME_END]
+        if len(at) != 1:
+            continue
+        i, n = at[0], c.rpy
+        if n not in STEP or i + n > c.n:
+            continue
+        steps = [(c.pe[j] - c.pe[j + 1]).days if pd.notna(c.pe[j]) and pd.notna(c.pe[j + 1]) else 0
+                 for j in range(i, i + n - 1)]
+        if not all(_between(d, *STEP[n]) for d in steps):
+            continue
+        row = yearly.iloc[o]
+        if any(x != row.get('reportedCurrency') for x in c.currency[i:i + n]):
+            continue
+        out.append({'end': end, 'rows': list(range(i, i + n)), 'total': {}, 'state': {}, 'why': {},
+                    'yearly': {f: float(pd.to_numeric(row.get(f), errors='coerce'))
+                               for f in YEAR_FIELDS + (FCF,)}})
+    return out
+
+
+def _not_usable(c, y, f, q, total):
+    """Why the yearly figure itself cannot be right, or None."""
+    size = np.abs(q).sum()
+    if total == 0:
+        return 'the yearly figure is zero while the quarters are not'
+    if size > 0 and (abs(total) > SCALE * size or (f in SIGNS and abs(total) < size / SCALE)):
+        return 'the yearly figure (%s) is on another scale' % _amt(total)
+    if f in SIGNS and total * SIGNS[f] < 0:
+        return 'the yearly figure (%s) has the wrong sign' % _amt(total)
+    #  Lines that belong together: the quarters fit each other and the yearly figures do not.
+    for lines, off in (((REV, COGS, GP), lambda a: a[0] - a[1] - a[2]),
+                       ((CFO, CAPEX, FCF), lambda a: a[0] + a[1] - a[2])):
+        if f in lines and all(x in c.v for x in lines):
+            year = [y['yearly'][x] for x in lines]
+            here = [c.v[x][y['rows']].sum() for x in lines]
+            if np.isfinite(year + here).all() and abs(off(year)) > LINES_ADD * np.abs(year).max() \
+                    and abs(off(here)) <= LINES_ADD * np.abs(here).max():
+                return 'the yearly figures of %s do not add up themselves' % ', '.join(WORDS[x] for x in lines)
+    return None
+
+
+def _fit(total, unit):
+    """How exactly an explanation must meet the yearly figure."""
+    return max(EXACT * abs(total), min(2 * (unit or 0), EXACT_MOST * abs(total)))
+
+
+def _short(c, y, unit):
+    """Does the yearly figure leave out the first quarters?  New books after a buyout or a bankruptcy:
+    then revenue, or two other income lines, miss exactly what those quarters had, and no yearly line
+    can be used.  (A year to date left in the income statement itself looks the same: not repaired.)"""
+    def misses(f):
+        total, q = y['yearly'][f], c.a(f)[y['rows']][::-1]
+        if not np.isfinite(total) or not np.isfinite(q).all() or not total \
+                or abs(total - q.sum()) < STANDS_OUT * _fit(total, unit):
+            return []
+        return [k for k in range(1, len(q)) if abs(total - q[k:].sum()) <= _fit(total, unit)]
+    found = {f: misses(f) for f in WHOLE_YEAR}
+    return bool(found[REV]) or any(sum(k in x for x in found.values()) >= 2 for k in range(1, len(y['rows'])))
+
+
+def _covers(c, y):
+    """Does an income line prove that the yearly figures cover every quarter: it adds up, and no quarter
+    is too small in it to be missed?"""
+    for f in WHOLE_YEAR:
+        q = np.abs(c.a(f)[y['rows']])
+        if y['state'].get(f) == 'adds' and q.min() >= SEEN * abs(y['yearly'][f]):
+            return True
+    return False
+
+
+def _seasons(c, f, i, n):
+    """The same quarter of the two years on each side of row `i`."""
+    x = np.array([c.at(f, i + s * n) for s in (-2, -1, 1, 2)])
+    return x[np.isfinite(x)]
+
+
+def _explained(c, y, f, q, total, unit):
+    """{position: (new value, what happened)}: the quarters that alone explain the gap.  `q` is the
+    year oldest first.  The new value is always the year minus the other quarters."""
+    gap, fit, sign, out = total - q.sum(), _fit(total, unit), SIGNS.get(f), {}
+    if abs(gap) < STANDS_OUT * fit:
+        return {}
+    for k in range(len(q)):
+        new, before = q[k] + gap, q[:k]
+        s = before.sum()
+        if sign and new * sign < 0:
+            continue
+        if k and s != 0 and not (sign and s * sign < 0) and (before * s >= 0).all() \
+                and abs(q[k] + s) <= MIRROR_TOL * abs(s):
+            out[k] = (new, CANCELS + ' (%s): the vendor had no year-to-date figure' % _amt(s))
+        elif k and s != 0 and q[k] != 0 and abs(q[k] - s - new) <= fit:
+            out[k] = (new, WHOLE % _amt(q[k]))
+        elif q[k] != 0 and abs(new + q[k]) <= fit and not (sign and q[k] * sign > 0):
+            out[k] = (new, 'its sign was turned')
+    return out
+
+
+def _twin(q, k):
+    """Two of the other quarters are the same odd amount: one of them is likely wrong as well."""
+    x = [abs(v) for j, v in enumerate(q) if j != k and v != 0]
+    return any(a == b and a / 10 ** np.floor(np.log10(a)) * 10 % 1 > 1e-9
+               for a, b in itertools.combinations(x, 2))
+
+
+def _size(c):
+    """The company's size a period, as `suspicious_figures` has it: usual revenue, or a share of assets."""
+    usual = lambda f: np.abs(c.a(f)[:sf.WINDOW_ROWS])
+    rev, assets = (x[x > 0] for x in (usual(REV), usual(TA)))
+    return max(np.median(rev) if len(rev) else 0.0,
+               sf.ASSET_SCALE * np.median(assets) if len(assets) else 0.0)
+
+
+def _objection(c, y, f, k, new, what):
+    """Why quarter `k` of the year (oldest first) should not become `new`, or None.  The year proves a
+    sum; what it leaves for one quarter must also make sense for that quarter by itself."""
+    rows, n = y['rows'][::-1], len(y['rows'])
+    q = c.a(f)[rows]
+    others = [j for j in range(n) if j != k]
+    if f not in (DIV, INT, DA) and _twin(q, k):
+        return 'two of its other quarters are the same amount, so one more may be wrong'
+    #  A quarter that is missing beside it: then the rest belongs to two quarters.
+    for j in others:
+        seasons = _seasons(c, f, rows[j], n)
+        paid = len(seasons) >= 2 and (seasons != 0).mean() > .5
+        if q[j] == 0 and (paid or f not in LUMPY + (DIV,)):
+            return 'another of its quarters is zero, so the rest may belong to two quarters'
+    #  Or the quarters before it are the wrong ones: only the company's other years can tell.
+    if what.startswith(WHOLE.split('(')[0]):
+        for j in range(k):
+            seasons = _seasons(c, f, rows[j], n)
+            if q[j] != 0 and not (len(seasons) >= 2 and (seasons != 0).mean() > .5):
+                return 'the quarters before it may be the wrong ones: other years do not show the line then'
+    seasons = _seasons(c, f, rows[k], n)
+    near = np.array([c.at(f, j) for j in range(max(0, rows[-1] - 8), min(c.n, rows[0] + 9)) if j != rows[k]])
+    near = near[np.isfinite(near)]
+    usual = seasons if len(seasons) >= 2 else near
+    if len(usual) < 2:
+        return 'there are no other years to compare it with'
+    if abs(new) > MOST_OF_NEAR * np.abs(near).max():
+        return 'the year would leave %s for it, far above every quarter around it' % _amt(new)
+    if f in SIGNS and what.startswith(WHOLE.split('(')[0]) \
+            and not abs(new - np.median(usual)) < abs(q[k] - np.median(usual)):
+        return 'its size does not say whether the quarter or the yearly figure is wrong'
+    #  The income statement cannot vouch for a yearly cash flow statement that leaves out the first
+    #  quarter: then every quarter is right, and this one has its usual size.
+    if f in SIGNS and f not in LUMPY and what.startswith(WHOLE.split('(')[0]) \
+            and abs(q[k]) < TO_DATE * np.abs(usual).max():
+        return 'it is not large enough for a whole year to date, so the yearly figure may leave out a quarter'
+    if f in LUMPY:
+        return None
+    if f in SIGNS:
+        sizes = np.abs(usual[usual != 0])
+        if new == 0:
+            return None if (usual == 0).mean() > .5 else 'the year would leave nothing for it, against other years'
+        if not len(sizes) or not _between(abs(new), sizes.min() / OUT_OF_SEASON, sizes.max() * OUT_OF_SEASON):
+            return 'the year would leave %s for it, unlike the same quarter of other years' % _amt(new)
+        return None
+    #  a line of either sign: inside what the quarters around it had, with half the span to spare
+    lo, hi = near.min(), near.max()
+    if not _between(new, lo - (hi - lo) / 2, hi + (hi - lo) / 2):
+        return 'the year would leave %s for it, unlike the quarters around it' % _amt(new)
+    return None
+
+
+def _half_of_the_year(c, y, unit):
+    """Half-yearly filers.  (row, {field: new value}, {field: new value of the next row}, None) where
+    revenue and at least two more income lines are half of what the year leaves for the row; a reason
+    in place of None where the next row may hold the missing half and its own year does not settle every
+    line: then neither row is changed here.  None: no halved row."""
+    for i in y['rows']:
+        new = {}
+        for f in YEAR_FIELDS:
+            total = y['total'].get(f)
+            if total is None or c.at(f, i) == 0:
+                continue
+            fit = _fit(total, unit)
+            left = total - c.v[f][y['rows']].sum() + c.at(f, i)
+            if abs(left - 2 * c.at(f, i)) <= 2 * fit < abs(c.at(f, i)) / STANDS_OUT:
+                new[f] = left
+        if REV not in new or sum(f in new for f in INCOME) < 3:
+            continue
+        if i != y['rows'][0] or i == 0:
+            return i, new, {}, None         # the rest of its year is in the sum, or nothing follows yet
+        #  It closes its year.  BOTH ROWS OR NONE: the other half may have gone into the next one.
+        after = next((z for z in c.years if z['rows'][-1] == i - 1), None)
+        nxt = {}
+        for f in new:
+            half, total = new[f] - c.at(f, i), after['yearly'][f] if after else np.nan
+            gap = total - c.v[f][after['rows']].sum() if after else np.nan
+            if np.isfinite(gap) and abs(gap + half) <= min(_fit(total, unit), abs(half) / STANDS_OUT):
+                nxt[f] = c.at(f, i - 1) + gap
+            elif not (np.isfinite(gap) and abs(gap) <= ADDS_UP * abs(total)) and _carry(c, i, f) is not False:
+                return i, new, {}, ('the half-year is halved, but the next one may hold the missing half of %s '
+                                    'and no yearly figure settles that' % WORDS[f])
+        return i, new, nxt, None
+    return None
+
+
+def _year_moves(c, y, i, new):
+    """[(field, new value, proven)] of what has to move with the repaired figures of row `i`: free cash
+    flow, and EPS where the vendor built it from the wrong net income.  Free cash flow is proven only
+    if both its lines are, and if its own year then adds up."""
+    more = []
+    if (CFO in new or CAPEX in new) and FCF in c.v \
+            and abs(c.at(FCF, i) - c.at(CFO, i) - c.at(CAPEX, i)) <= LINES_ADD * abs(c.at(CFO, i)):
+        x = new.get(CFO, c.at(CFO, i)) + new.get(CAPEX, c.at(CAPEX, i))
+        total, rest = y['yearly'][FCF], c.v[FCF][y['rows']].sum() - c.at(FCF, i)
+        lines = all(f in new or y['state'].get(f) == 'adds' for f in (CFO, CAPEX))
+        size = max(abs(total), abs(y['yearly'][CFO])) if np.isfinite(total) else np.nan
+        more.append((FCF, x, bool(lines and not abs(total - rest - x) > ADDS_UP * size)))
+    for f, s in ((EPS, SH), (EPSD, SHD)):
+        if NI in new and _between(_div(c.at(f, i) * c.at(s, i), c.at(NI, i)), .9, 1.1):
+            more.append((f, c.at(f, i) * new[NI] / c.at(NI, i), True))
+    return more
+
+
+def _years(c, yearly):
+    """Add the quarters of every finished year up against the yearly figure; see RULES above."""
+    if yearly is None or not len(yearly):
+        return
+    c.years = _match_years(c, yearly)
+    for y in reversed(c.years):     # oldest first, so a repaired year helps to judge the next
+        _year(c, y)
+
+
+def _year(c, y):
+    i, unit = y['rows'][0], _unit(c, y['rows'][0])
+    name = 'year to %s' % y['end'].date()
+    why, doubt = {}, {}
+    short = _short(c, y, unit)
+    for f in YEAR_FIELDS:
+        total = y['yearly'][f]
+        q = c.a(f)[y['rows']][::-1]
+        if not np.isfinite(total) or not np.isfinite(q).all():
+            continue
+        gap = total - q.sum()
+        if abs(gap) <= max(ADDS_UP * abs(total), 2 * (unit or 0)) and (total or not q.any()):
+            y['total'][f], y['state'][f] = total, 'adds'
+            continue
+        bad = 'the yearly figures leave out the first quarters (the income statement shows it)' if short \
+            else _not_usable(c, y, f, q, total)
+        y['state'][f] = 'unusable' if bad else 'open'
+        why[f] = bad or 'the %d %s add up to %s, the yearly figure is %s, a gap of %s' % (
+            len(q), 'quarters' if len(q) == 4 else 'halves', _amt(q.sum()), _amt(total), _amt(gap))
+        if not bad:
+            y['total'][f] = total
+    if short:
+        y['total'] = {}             # it binds no other rule either
+    plan = {}                       # {row: {field: (new value, proof)}}
+    half = _half_of_the_year(c, y, unit) if c.rpy == 2 and not short else None
+    if half:
+        j, new, nxt, no = half
+        if no:
+            doubt.update({f: no for f in new})
+        else:
+            plan[j] = {f: (x, 'half of what the %s leaves for this half-year (%s minus the other half)'
+                           % (name, _amt(y['total'][f]))) for f, x in new.items()}
+            plan[j - 1] = {f: (x, 'the missing half of the period to %s was added here; its own year has the '
+                                  'rest, minus the other half' % c.ends[j]) for f, x in nxt.items()}
+    elif 'open' in y['state'].values() and not _covers(c, y):
+        doubt.update({f: 'no line shows that the yearly figures cover every quarter'
+                      for f, state in y['state'].items() if state == 'open'})
+        y['total'] = {f: x for f, x in y['total'].items() if y['state'][f] == 'adds'}
+    else:
+        plan = _one_quarter(c, y, unit, name, doubt)
+    for j, new in plan.items():
+        values = {f: x for f, (x, _) in new.items()}
+        more = _year_moves(c, y, j, values)
+        for f, (x, proof) in new.items():
+            c.set(j, f, x, YEAR, proof)
+            if f in y['state'] and j in y['rows']:
+                y['state'][f] = 'repaired'
+        for f, x, proven in more:
+            c.set(j, f, x, YEAR, 'moves with the repaired %s' % ('net income' if f in (EPS, EPSD) else 'cash flow')
+                  + ('' if proven else '; ESTIMATE: operating cash flow or capital spending of the year is '
+                     'itself in doubt'), estimate=not proven)
+    for f, state in y['state'].items():
+        if state in ('open', 'unusable'):
+            gap = abs(y['yearly'][f] - c.v[f][y['rows']].sum())
+            matters = (state == 'open' and f in SCORED and i < YEARS * c.rpy
+                       and gap > sf.MATERIAL_SHARE * c.rpy * _size(c))
+            c.flag(i, YEAR if matters else YEAR_SMALL, f, '%s, %s: %s%s' % (
+                name, WORDS[f], why[f], '; ' + doubt[f] if f in doubt else ''))
+
+
+def _one_quarter(c, y, unit, name, doubt):
+    """{row: {field: (new value, proof)}}: the lines where one quarter explains the gap and nothing speaks
+    against it.  A line that may have either sign also needs a line ACCEPTED here for the same quarter."""
+    plan, later = {}, {}
+    for f, state in y['state'].items():
+        if state != 'open':
+            continue
+        q = c.v[f][y['rows']][::-1]
+        found = _explained(c, y, f, q, y['total'][f], unit)
+        if len(found) != 1:
+            if found:
+                doubt[f] = 'more than one quarter could explain it'
+            continue
+        (k, (new, what)), = found.items()
+        no = _objection(c, y, f, k, new, what)
+        if no:
+            doubt[f] = no
+            continue
+        (plan if f in SIGNS else later).setdefault(y['rows'][::-1][k], {})[f] = (
+            new, '%s %s: %s; the %s has %s, minus the other quarters' % (
+                WORDS[f], _amt(q[k]), what, name, _amt(y['total'][f])))
+    for j, new in plan.items():     # revenue = cost + gross profit must not break where the row held it
+        lines = [f for f in (REV, COGS, GP) if f in new or f in later.get(j, {})]
+        both = {**later.get(j, {}), **new}
+        off = lambda x: abs(x[0] - x[1] - x[2]) / abs(x[0]) if x[0] else np.nan
+        if lines and off([c.at(f, j) for f in (REV, COGS, GP)]) <= LINES_ADD \
+                < off([both[f][0] if f in both else c.at(f, j) for f in (REV, COGS, GP)]):
+            for f in lines:
+                doubt[f] = 'after the repair revenue, cost and gross profit would not fit'
+                new.pop(f, None)
+                later.get(j, {}).pop(f, None)
+    for j, new in later.items():
+        other = next(iter(plan.get(j, ())), None)
+        for f, (x, proof) in new.items():
+            if other:
+                plan[j][f] = (x, proof + '; confirmed by the same quarter\'s %s, repaired as well' % WORDS[other])
+            else:
+                doubt[f] = 'the period to %s could explain it, but no other line of it confirms that' % c.ends[j]
+    return plan
 
 
 # ---------------------------------------------------------------------------------------------
@@ -375,6 +793,16 @@ def _half_rows(c):
             c.flag(i, HALF, REV, 'revenue %s is about half of the same half-year on both sides, but '
                    '%s' % (_amt(rev), proof))
             continue
+        #  THE YEAR: a half that moved inside its year leaves the year's sum alone.
+        moves = [(j, f, x) for j, new in plan.items() for f, x in new.items() if f in c.v]
+        if not all(c.fits_the_year([m for m in moves if m[1] == f]) for f in INCOME):
+            c.flag(i, HALF, REV, 'revenue %s is about half of the same half-year on both sides, but the '
+                   'yearly figures say otherwise' % _amt(rev))
+            continue
+        for f in {f for _, f, _ in moves} - set(INCOME):
+            if not c.fits_the_year([m for m in moves if m[1] == f]):
+                for new in plan.values():
+                    new.pop(f, None)
         for f, x in plan[i].items():
             c.set(i, f, x, HALF, proof if f != EBITDA else proof + '; EBITDA moved by what its lines moved',
                   estimate=f == EBITDA)
@@ -606,11 +1034,20 @@ def _mirrors(c):
                 continue
             if k < 4 and i > 0 and q[i - 1] == k + 1 and a[i - 1] * s > 0 \
                     and abs(a[i - 1]) >= (1 - MIRROR_TOL) * abs(s):
-                c.set(i - 1, f, a[i - 1] - s, MIRROR, 'held the whole year to date (%s); the '
-                      'quarters before it had %s of that' % (_amt(a[i - 1]), _amt(s)))
-                c.set(i, f, 0.0, MIRROR, base + '; the next quarter holds the whole year to date')
+                if not c.fits_the_year([(i - 1, f, a[i - 1] - s), (i, f, 0.0)]):
+                    continue
+                c.set(i - 1, f, a[i - 1] - s, MIRROR, 'ESTIMATE: taken to hold the whole year to date '
+                      '(%s); the quarters before it had %s of that' % (_amt(a[i - 1]), _amt(s)), estimate=True)
+                c.set(i, f, 0.0, MIRROR, base + '; ESTIMATE: the next quarter is taken to hold the whole '
+                      'year to date', estimate=True)
             else:
                 value, how = _missing_payment(a, q, i, before)
+                if value and c.nearer_the_year(i, f, 0.0, value):
+                    value, how = 0.0, 'nothing, as that comes nearer to the yearly figure'
+                if not c.fits_the_year([(i, f, value)]):
+                    c.flag(i, MIRROR, f, base + '; an estimate would take the year further from its '
+                           'yearly figure, so the vendor\'s figure stays')
+                    continue
                 c.set(i, f, value, MIRROR, base + '; ESTIMATE: ' + how, estimate=True)
 
 
@@ -651,6 +1088,8 @@ def _repeats(c):
             size = _div(s, paid[0].sum())
             #  one digit and zeros (-1m) can repeat by rounding alone
             exact = abs(s) / 10 ** np.floor(np.log10(abs(s))) % 1 > 1e-9
+            if not c.fits_the_year([(i, f, 0.0)]):
+                continue            # the yearly figure needs this payment
             if len(paid) >= REPEAT_YEARS and len(paid) == len(older) and same and exact \
                     and _between(size, *REPEAT_SIZE):
                 c.set(i, f, 0.0, REPEAT, words + '; in each of the %d earlier years on file it paid '
@@ -711,7 +1150,8 @@ def _derive(c):
         leg = lambda f, book: 1.0 if f is None else (book[f][i] if f in book else np.nan)
         #  EBITDA holds interest: follow a repaired interest where the vendor's sum shows it
         d = c.at(INT, i) - c.vendor[INT][i] if INT in c.v else 0.0
-        if d and EBITDA in c.v and any(m.startswith('%s:%s' % (INT, MIRROR)) for m in c.marks[i]):
+        if d and EBITDA in c.v and c.at(EBITDA, i) == c.vendor[EBITDA][i] \
+                and any(m.startswith(('%s:%s' % (INT, MIRROR), '%s:%s' % (INT, YEAR))) for m in c.marks[i]):
             total = c.at(EBT, i) + c.vendor[INT][i] + c.at(DA, i)
             if abs(c.v[EBITDA][i] - total) <= .005 * abs(total):
                 c.v[EBITDA][i] += d
@@ -735,10 +1175,11 @@ def _derive(c):
 # ---------------------------------------------------------------------------------------------
 #  the panel
 # ---------------------------------------------------------------------------------------------
-def repair_panel(cdx_df, as_of=None, profile_map=None):
+def repair_panel(cdx_df, as_of=None, profile_map=None, yearly=None, years=None):
     """(repaired copy with `COLUMN`, records, {source: positions of its rows, newest first}).
     Rows not yet published on `as_of` are neither read nor changed.  A company whose repair raises is left alone
-    and named in a flag.  `price`, `epsTTM`, `grahamNumber` are re-stamped by getData_fmp's code."""
+    and named in a flag.  `yearly`: the run's yearly statements, each used from its publication on;
+    `years`, a list, collects what became of every year that was compared.  `price`, `epsTTM`, `grahamNumber` are re-stamped by getData_fmp's code."""
     import getData_fmp as gdf
     out = cdx_df.copy()
     w = pd.DataFrame({'source': out['source'].to_numpy(),
@@ -759,6 +1200,11 @@ def repair_panel(cdx_df, as_of=None, profile_map=None):
     cols = [f for f in dict.fromkeys(RAW + ('period', 'reportedCurrency', 'date', 'periodEndDate'))
             if f in out.columns]
     view = out[cols]
+    by_year = {}
+    if yearly is not None and len(yearly):
+        if as_of is not None:
+            yearly = yearly[(published(yearly) <= pd.Timestamp(as_of)).to_numpy()]
+        by_year = dict(tuple(yearly.groupby('source', sort=False)))
     for source, g in w.groupby('source', sort=False):
         pos = g['pos'].to_numpy()
         sub = view.iloc[pos].copy()
@@ -767,6 +1213,7 @@ def repair_panel(cdx_df, as_of=None, profile_map=None):
         c = _Company(source, sub, rpy)
         try:
             with np.errstate(all='ignore'):
+                _years(c, by_year.get(source))
                 _half_rows(c)
                 _share_count(c)
                 _mirrors(c)
@@ -793,8 +1240,10 @@ def repair_panel(cdx_df, as_of=None, profile_map=None):
                                 'the repair of this company failed and was not applied (%s: %s)'
                                 % (type(e).__name__, e))]
             stamped = None
-            c.marks = {}
+            c.marks, c.years = {}, []
         records += c.records
+        if years is not None:
+            years += [(source, y['end'], f, state) for y in c.years for f, state in y['state'].items()]
         if stamped is not None:
             pre, post = stamped
             for i, m in c.marks.items():
@@ -918,19 +1367,54 @@ def _lines(records):
         first = g[g['field'] == SH].iloc[0] if (g['field'] == SH).any() else g.iloc[0]
         more = [WORDS.get(f, f) for f in g['field'] if f != first['field']]
         out.setdefault(source, []).append(
-            'Repaired, period to %s: %s %s -> %s%s. Why: %s.' % (
+            '%s, period to %s: %s %s -> %s%s. Why: %s.' % (
+                {BY_YEAR: 'Repaired, proven by the year', ESTIMATE: 'Repaired, estimated'}.get(
+                    first['kind'], 'Repaired'),
                 first['period_end'], WORDS.get(first['field'], first['field']),
                 _amt(first['vendor_value']), _amt(first['value_used']),
                 ' (also %s)' % ', '.join(more) if more else '', first['proof']))
-    for source, g in records[records['status'] == FLAG].groupby('source', sort=False):
+    flags = records[(records['status'] == FLAG) & (records['rule'] != YEAR_SMALL)]
+    #  the newest years come first; the older ones of the same company are in the CSV
+    for source, g in flags.groupby('source', sort=False):
+        year = g['rule'] == YEAR
+        old = year & (g['row'] >= g.loc[year, 'row'].min() + 1) if year.any() else year
         out.setdefault(source, []).extend(
-            'Not repaired, check, period to %s: %s.' % (r.period_end, r.proof) for r in g.itertuples())
+            'Not repaired, check, period to %s: %s.' % (r.period_end, r.proof) for r in g[~old].itertuples())
     return {s: x[:MAX_LINES] + (['and %d more in the VendorRepairs CSV' % (len(x) - MAX_LINES)]
                                 if len(x) > MAX_LINES else []) for s, x in out.items()}
 
 
 def lines_for(summary, source):
     return list(((summary or {}).get('lines') or {}).get(source) or []) if isinstance(summary, dict) else []
+
+
+def _market(source):
+    return '.' + source.rsplit('.', 1)[1] if '.' in str(source) else 'US'
+
+
+def _year_counts(years):
+    """{market: [years checked, all adding up, repaired, flagged]}.  A company-year is 'repaired' if a
+    figure of it was, else 'flagged' if one stays open, else it adds up (yearly figures of no use aside)."""
+    out, seen = {}, {}
+    for source, end, _, state in years:
+        seen.setdefault((source, end), set()).add(state)
+    for (source, _), states in seen.items():
+        if states == {'unusable'}:
+            continue
+        x = out.setdefault(_market(source), [0, 0, 0, 0])
+        x[0] += 1
+        x[2 if 'repaired' in states else 3 if 'open' in states else 1] += 1
+    return dict(sorted(out.items(), key=lambda kv: -kv[1][0]))
+
+
+def _year_note(counts):
+    """One log line: how the vendor's quarters did against its own yearly statements, per market."""
+    if not counts:
+        return ''
+    total = [sum(x[k] for x in counts.values()) for k in range(4)]
+    text = lambda x: '%d years checked, %d add up, %d repaired, %d flagged' % tuple(x)
+    return 'YEARLY CHECK: %s. By market: %s.' % (
+        text(total), '; '.join('%s %d/%d/%d/%d' % ((m,) + tuple(x)) for m, x in counts.items()))
 
 
 def _write_csv(records, note, path, run_date):
@@ -980,8 +1464,10 @@ def run(dmdic, as_of=None, run_date=None, csv_path=None, profile_map=None, verbo
         #  A repaired panel that comes back cut (a backtest on a saved run): its repairs may rest on
         #  rows that are gone, so start again from the vendor's figures it carries.
         vendor, before = vendor_figures(cdx)
+        years = []
         new, records, touched = repair_panel(
-            vendor, as_of=as_of, profile_map=_profile_map(dmdic) if profile_map is None else profile_map)
+            vendor, as_of=as_of, profile_map=_profile_map(dmdic) if profile_map is None else profile_map,
+            yearly=dmdic.get(YEARLY_KEY), years=years)
         update = {'cdx_df': new}
         bm = dmdic.get('BoMetric_df')
         n_stage1 = 0
@@ -1001,15 +1487,17 @@ def run(dmdic, as_of=None, run_date=None, csv_path=None, profile_map=None, verbo
         guessed = {r: int(((fixes['rule'] == r) & (fixes['kind'] == ESTIMATE)).sum()) for r in REPAIR_RULES}
         text = '; '.join('%s %d rows at %d companies%s' % (
             (RULE_WORDS[r],) + by_rule[r] + (', %d figures estimated' % guessed[r] if guessed[r] else '',))
-            for r in REPAIR_RULES)
+            for r in REPAIR_RULES if r != YEAR or years)
         note = ('%d figures repaired at %d of %d companies (%s); %d flags at %d companies, not changed.'
                 % (len(fixes), fixes['source'].nunique(), new['source'].nunique(), text, len(flags),
                    flags['source'].nunique()))
-        summary = {'enabled': True, 'n_repaired': len(fixes), 'n_companies': int(fixes['source'].nunique()),
+        by_market = _year_counts(years)
+        summary = {'years': by_market, 'enabled': True, 'n_repaired': len(fixes), 'n_companies': int(fixes['source'].nunique()),
                    'by_rule': by_rule, 'estimates': guessed, 'scope': (len(cdx), str(as_of)),
                    'flags': flagged, 'stage1_cells': n_stage1, 'note': note,
                    'lines': _lines(records), 'records': records}
-        summary['csv'] = _write_csv(records, note, csv_path, run_date)
+        checked = _year_note(by_market)
+        summary['csv'] = _write_csv(records, ' '.join((note, checked)).strip(), csv_path, run_date)
     except Exception as e:
         reason = '%s: %s' % (type(e).__name__, e)
         print('!' * 78 + '\n!!! VENDOR REPAIRS FAILED (%s) -- NOTHING was repaired; the vendor\'s figures '
@@ -1020,4 +1508,6 @@ def run(dmdic, as_of=None, run_date=None, csv_path=None, profile_map=None, verbo
     dmdic[KEY] = summary
     if verbose:
         print('VENDOR REPAIRS: %s -> %s' % (note, summary['csv'] or '<not written>'), flush=True)
+        if checked:
+            print(checked, flush=True)
     return summary

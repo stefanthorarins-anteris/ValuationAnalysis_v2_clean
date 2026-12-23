@@ -1914,6 +1914,11 @@ def run_banner(name, resolved_count=None):
                    '0.80-1.15 s/call -- A FLOOR, profile batches excluded'
                    % ('{:,}'.format(_calls), _calls * 0.80 / 3600.0,
                       _calls * 1.15 / 3600.0))
+        #  ON TOP (2026-12-23): the yearly check, 2 calls per company the fetch above KEEPS, so
+        #  this is its ceiling.  getData_fmp.fetch_yearly_statements
+        out.append('  yearly statements     : up to ~%s calls more, ~%.1f-%.1f h at the same rate '
+                   '(2 per company kept; small answers, so probably less)'
+                   % ('{:,}'.format(2 * exp), 2 * exp * 0.80 / 3600.0, 2 * exp * 1.15 / 3600.0))
     if resolved_count is not None:
         out.append('  RESOLVED members      : %d' % resolved_count)
     if d['exchanges']:

@@ -97,7 +97,7 @@ def _build_parser():
                  '-run_estimation', '-run_analysis', '-transfer_dir'):
         p.add_argument(flag, **_VALUED)
     for flag in ('-newOnly', '-ingest_delisted', '-startfromlastindex',
-                 '-runbacktest', '-no_transfer', '-force_rebuild_maps'):
+                 '-runbacktest', '-no_transfer', '-force_rebuild_maps', '-yearly_resume'):
         p.add_argument(flag, **_PRESENT)
     return p
 
@@ -660,6 +660,7 @@ def getDataFetchConfiguration(args):
                  'as_of': as_of, 'ingest_delisted': ingest_delisted,
                  'delisted_max_pages': delisted_max_pages,
                  'startfromlastindex': startfromlastindex,
+                 'yearly_resume': ns.yearly_resume,  # finish the yearly statements of a loaded panel
                  'force_rebuild_maps': force_rebuild_maps, 'transfer_dir': transfer_dir,
                  'transfer_disabled_reason': transfer_disabled_reason,
                  'run_estimation': run_estimation,

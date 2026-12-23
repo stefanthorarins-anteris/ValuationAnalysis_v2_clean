@@ -209,6 +209,16 @@ def _redacted_exc(e):
     return e
 
 
+def rate_limit_waited(clock=None):
+    """Seconds waited on 429s inside the breaker's window; it trips above BREAKER_WAIT.  Infinite once
+    it has.  An optional stage reads this and stops itself, so that it never trips it for the others."""
+    now = (time.monotonic if clock is None else clock)()
+    with _PACE_LOCK:
+        if _RL['tripped']:
+            return float('inf')
+        return sum(w for t, w in _RL['waits'] if t > now - BREAKER_WINDOW)
+
+
 def _trip():
     with _PACE_LOCK:
         if _RL['tripped']:
@@ -372,7 +382,8 @@ class _FailedResponse:
 
 
 def safe_http_get(url, params=None, headers=None, timeout=10, retries=3, backoff=1,
-                  retry_statuses=(429, 500, 502, 503, 504), sleep=None, _get=None):
+                  retry_statuses=(429, 500, 502, 503, 504), sleep=None, _get=None,
+                  rate_limit_retries=None):
     """Like ``safe_get`` but returns the raw ``requests.Response`` (NOT parsed JSON),
     with the same retry/backoff/timeout discipline.
 
@@ -404,7 +415,8 @@ def safe_http_get(url, params=None, headers=None, timeout=10, retries=3, backoff
             #  Tallied once per request sent, so each retried 429 is counted.
             _tally_attempt(getattr(resp, "status_code", None))
             if getattr(resp, "status_code", None) == 429:
-                if not _rl_may_retry(resp, url, sleep, rate_limits):
+                if rate_limit_retries is not None and rate_limits >= rate_limit_retries \
+                        or not _rl_may_retry(resp, url, sleep, rate_limits):
                     return resp          # this call's budget is spent -> the failing 429
                 rate_limits += 1
                 continue

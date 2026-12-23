@@ -88,7 +88,7 @@ BAD_YEAR, BAD_PROFIT, BAD_PROFIT_ADJ = ('nf3_bad_year_end', 'nf3_bad_year_profit
                                         'nf3_bad_year_profit_todays_shares')
 BAD_YIELD, PAID, CASH_NOTE = 'nf3_bad_year_yield', 'nf3_paid_to_owners', 'nf3_cash_note'
 PAID_STATUS, NOT_REPORTED = 'nf3_paid_status', 'not reported, counted as 0'
-ESTIMATED = 'one quarter is an estimate: the vendor figure only cancels the other three'
+ESTIMATED = 'a quarter is an estimate: the vendor figure only cancels the quarters before it'
 MINORITY_SHARE, MINORITY_NOTE_ABOVE = 'nf3_minority_share', 0.10
 MISSING, DATA_WARNING = 'nf3_missing', 'nf3_data_warning'
 MOAT_PCT, RETURN_HELD, MARGIN_KEPT = 'nf3_moat_pct', 'nf3_return_held', 'nf3_margin_kept'
