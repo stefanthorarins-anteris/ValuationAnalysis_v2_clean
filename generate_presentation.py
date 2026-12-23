@@ -53,6 +53,7 @@ import scoringWeights as sw
 import stage2_metrics as sm
 import flag_filter
 import list_order
+import pick_review
 import new_filter3 as nf3
 
 # Setup logging
@@ -2298,6 +2299,7 @@ def load_run_data(run_dir, valuation_repo, run_date=None):
         'stage1_veto': stage1_veto,
         'flag_filter': flag_filter_report,
         'suspicious_figures': suspicious_report,
+        'pick_reviews': pick_review.load(run_dir),
         #  Inputs to the off-CSV fallback (reviewer H-1); each may be empty/None.
         'fill_by_name': fill_by_name,
         'clone_map': clone_map,
@@ -3347,6 +3349,8 @@ class PresentationBuilder:
                                                      if paid < 0 else ''))
         if row.get(nf3.PAID_STATUS) == nf3.NOT_REPORTED and not np.isnan(paid):
             paid_t = 'not reported (counted as 0 in the score)'
+        elif row.get(nf3.PAID_STATUS) == nf3.ESTIMATED:
+            paid_t += f' <span class="pctile">({escape(nf3.ESTIMATED)})</span>'
         paid_title = 'Dividends plus buybacks minus shares issued, last year'
         if num(nf3.MINORITY_SHARE) > nf3.MINORITY_NOTE_ABOVE:
             paid_title += ('. It can include cash paid to other shareholders of subsidiaries: '
@@ -4148,6 +4152,7 @@ class PresentationBuilder:
             </div>
         """
 
+        html += pick_review.page_html((self.data.get('pick_reviews') or ({}, []))[0].get(ticker))
         html += self.section_a_identity(ticker, rank)
         html += self.section_b_flags(ticker)
         html += self.section_c_valuation(ticker, cohort_label)
@@ -4234,6 +4239,7 @@ class PresentationBuilder:
                    + flag_filter_banner(self.data.get('flag_filter'))
                    + list_order_banner(postrank_df)
                    + suspicious_figures_banner(self.data.get('suspicious_figures'))
+                   + pick_review.table_html(*(self.data.get('pick_reviews') or ({}, [])), general_top20)
                    + self._icon_legend())
         if banded:
             # PRIMARY: banded partition. Each general-pool name renders once, under its
@@ -4530,6 +4536,22 @@ nav.sidebar {
 .page-header .rank-info {
     color: #666;
     font-size: 0.95em;
+}
+
+.pick-review {
+    margin: 20px 0;
+    padding: 15px;
+    background: #f7faff;
+    border-left: 4px solid #4a6fa5;
+}
+
+.pick-review td, .industry-counter .ratio-table td {
+    vertical-align: top;
+    padding: 6px 10px;
+}
+
+.pick-review ul {
+    margin: 6px 0 6px 20px;
 }
 
 .section-a .subtitle {

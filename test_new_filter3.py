@@ -69,6 +69,34 @@ def test_cash_paid_to_owners_uses_the_last_year_absolute_cells_and_counts_a_blan
     assert np.isnan(_m(df)[nf3.PAID]) and np.isnan(_m(df)[nf3.BAD_YIELD])
 
 
+def test_a_fourth_quarter_that_only_cancels_the_other_three_is_estimated():
+    #  Snap-on 2025: the vendor's 4th quarter is the nine-month total with the sign turned.
+    df = _co()
+    df['dividendsPaid'] = [-126.1, -126.4, -126.8, 335.5, -111.5, -111.8, -112.2] + [-100.0] * 13
+    r = _m(df)
+    assert r[nf3.PAID] == pytest.approx((126.1 + 126.4 + 126.8 + 335.5 / 3) / 1000)
+    assert r[nf3.PAID_STATUS] == nf3.ESTIMATED
+    assert nf3.ESTIMATED in nf3.in_words({**r, nf3.SCORE: .5})['Worst-year yield']
+    #  Interest too: 335.5 / 3 in place of -335.5.
+    df = _co(debt=1000)
+    df['interestExpense'] = [10.0, 10, 10, -30] + [10.0] * 16
+    assert _m(df)[nf3.DEBT_LEFT] == pytest.approx((1000 - (10 - 40)) / 200)
+    #  One payment and its mirror: counted once, not twice.
+    df = _co()
+    df['dividendsPaid'] = [10.0, 0, 0, -10] + [0.0] * 16
+    assert _m(df)[nf3.PAID] == pytest.approx(.01) and _m(df)[nf3.PAID_STATUS] == nf3.ESTIMATED
+    #  Left alone: not the exact total; three quarters that sum to nothing; an older year.
+    for cells in ([-10, -10, -10, 29], [0, 0, 0, 0], [-10, -10, -10, -10, 30]):
+        df = _co()
+        df['dividendsPaid'] = [float(x) for x in cells] + [-10.0] * (20 - len(cells))
+        assert _m(df)[nf3.PAID_STATUS] == ''
+        assert _m(df)[nf3.PAID] == pytest.approx(sum(abs(x) for x in cells[:4]) / 1000)
+    #  Half-year reports are not touched.
+    df = _co(rpy=2)
+    df['dividendsPaid'] = [-10.0, 10.0] * 5
+    assert _m(df)[nf3.PAID] == pytest.approx(.02) and _m(df)[nf3.PAID_STATUS] == ''
+
+
 def test_the_worst_year_is_picked_after_the_share_adjustment_and_named_by_its_end():
     #  Year 1: profit 12 on 5 shares -> 24 at today's 10.  Year 2: 10 on 20 shares -> 5, the worst.
     df = _co(years=3, opi=[10, 12, 10], shares=[10, 5, 20], cap=900, debt=200, cash=100)

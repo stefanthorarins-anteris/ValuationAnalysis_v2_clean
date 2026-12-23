@@ -17,6 +17,7 @@
     pays owners = (|dividends| + |buybacks| - |shares issued|) over the last year / market cap of
                   the newest row.  A missing cash-flow cell counts as 0; a company with ALL of last
                   year's payout cells blank also scores 0 and is named in `nf3_paid_status`.
+                  A quarter that only cancels the other three (`_mend_quarter`) is estimated.
 
 The measures of part 3, over the same years (up to 5, at least 3 usable), share adjustment and EV:
     moat        = one joint place of two: RETURN HELD, the lowest yearly operating profit / (total
@@ -85,6 +86,7 @@ BAD_YEAR, BAD_PROFIT, BAD_PROFIT_ADJ = ('nf3_bad_year_end', 'nf3_bad_year_profit
                                         'nf3_bad_year_profit_todays_shares')
 BAD_YIELD, PAID, CASH_NOTE = 'nf3_bad_year_yield', 'nf3_paid_to_owners', 'nf3_cash_note'
 PAID_STATUS, NOT_REPORTED = 'nf3_paid_status', 'not reported, counted as 0'
+ESTIMATED = 'one quarter is an estimate: the vendor figure only cancels the other three'
 MINORITY_SHARE, MINORITY_NOTE_ABOVE = 'nf3_minority_share', 0.10
 MISSING, DATA_WARNING = 'nf3_missing', 'nf3_data_warning'
 MOAT_PCT, RETURN_HELD, MARGIN_KEPT = 'nf3_moat_pct', 'nf3_return_held', 'nf3_margin_kept'
@@ -115,7 +117,8 @@ LEGEND = {
     BAD_PROFIT_ADJ: 'the same at today\'s share count; the yield uses this one',
     BAD_YIELD: 'that profit / (market cap + debt + minority interest - cash)',
     PAID: 'dividends + buybacks - shares issued, last year, as a share of market cap',
-    PAID_STATUS: 'says so when dividends, buybacks and share issues are all blank for the year',
+    PAID_STATUS: 'says so when dividends, buybacks and share issues are all blank for the year, or '
+                 'when one quarter had to be estimated',
     CASH_NOTE: 'INFORMATION ONLY, no effect on the score',
     MINORITY_SHARE: 'minority interest / market cap; when large, part of the cash paid may have '
                     'gone to other shareholders of subsidiaries',
@@ -150,8 +153,37 @@ def _first(a):
     return ok[0] if len(ok) else np.nan
 
 
+#  Paid or received in one direction only, so a year of them never nets to nothing.
+ONE_WAY = PAYOUT + ['interestExpense']
+
+
+def _mend_quarter(a, rpy):
+    """(cells, rows mended).  The vendor makes the 4th quarter as full year minus nine months; when
+    its full year is missing that leaves MINUS the other three (SNA 2025: dividends +335.5m, which is
+    its nine-month total in its own report).  Such a quarter becomes the average of the other three,
+    or 0 when only one of them has a figure: that was no regular payment, and the score adds sizes,
+    so leaving it would count the one payment twice.
+    Asked for: the newest-first order puts the three before it in time right after it; they sum to
+    minus this one within 0.1% and share one sign."""
+    if rpy != 4:
+        return a, []
+    out, rows = a.copy(), []
+    for i in range(len(a) - 3):
+        three = a[i + 1:i + 4]
+        s = three.sum()
+        if (np.isfinite(a[i] + s) and s != 0 and abs(a[i] + s) <= 1e-3 * abs(s)
+                and (three * s >= 0).all()):
+            out[i] = s / 3 if (three != 0).sum() >= 2 else 0.0
+            rows.append(i)
+    return out, rows
+
+
 def _one(v, ends, rpy):
     """The raw figures of one company.  `v`: {cell: newest-first array}."""
+    v, mended = dict(v), []
+    for c in ONE_WAY:
+        v[c], rows = _mend_quarter(v[c], rpy)
+        mended += [c for i in rows if c in PAYOUT and i < rpy]
     n = min(len(v['operatingIncome']) // rpy, MAX_YEARS)
     block = lambda c, i: v[c][i * rpy:(i + 1) * rpy]
     total = lambda c, i: np.nansum(np.abs(block(c, i)))
@@ -164,6 +196,8 @@ def _one(v, ends, rpy):
         out[PAID] = float(paid(0) / cap)
         if not any(np.isfinite(block(c, 0)).any() for c in PAYOUT):
             out[PAID_STATUS] = NOT_REPORTED
+        elif mended:
+            out[PAID_STATUS] = ESTIMATED
         out[CASH_NOTE] = _cash_note(paid(0), returned,
                                     block('netIncome', 0).sum() if n else np.nan, n)
         out[MINORITY_SHARE] = float(np.nan_to_num(_first(block('minorityInterest', 0))) / cap)
@@ -353,7 +387,8 @@ def in_words(row):
                             '%.2f; moat, free cash flow, debt and earnings %.2f'
                             % tuple(num(c) for c in [SCORE] + PARTS),
         'Worst-year yield': '%s; cash paid to owners last year: %s' % (on_price(BAD_YIELD), (
-            NOT_REPORTED if row.get(PAID_STATUS) == NOT_REPORTED else on_price(PAID) + ' of market value')),
+            NOT_REPORTED if row.get(PAID_STATUS) == NOT_REPORTED else on_price(PAID) + ' of market value'
+            + (' (%s)' % ESTIMATED if row.get(PAID_STATUS) == ESTIMATED else ''))),
         'Moat': 'place %.2f (lowest yearly return on assets without cash: %s; lowest yearly margin: %s)'
                 % (num(MOAT_PCT), ret, margin),
         'Free cash flow yield': on_price(FCF_YIELD),
