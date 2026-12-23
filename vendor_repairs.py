@@ -20,6 +20,7 @@ RULES (thresholds beside the code; measured in reports/vendor-errors-2026-12-23/
                  its quarters and the new figure makes sense for that quarter (`_objection`).
                  Anything else is a flag with its size
                  (reports/yearly-check-2026-12-23/README.md).
+  us_line        before all others: Toronto listings of US companies (module `us_line`).
   half_row       half-yearly filers.  A half-year with half the income statement: revenue 42-58% of
                  the same season the year before AND the year after, profit lines halved with it, a
                  next half that fits, and at least one independent witness.  The halved lines are
@@ -64,6 +65,7 @@ import pandas as pd
 
 import reporting_period as rp
 import suspicious_figures as sf
+import us_line
 
 ENABLED = True
 COLUMN = 'vendorRepairs'            # per row: 'field:rule; field:rule', '' when untouched
@@ -74,8 +76,9 @@ YEARS = 5                           # the longest history a score reads
 
 HALF, SHARES, MIRROR, REPEAT = 'half_row', 'share_count', 'payment_mirror', 'payment_repeat'
 YEAR = 'year_total'
+CURRENCY = 'us_line'                # Canadian dollars labelled USD, corrected before all else (`us_line`)
 YEARLY_KEY = 'yearly_statements'    # the run's yearly rows (getData_fmp.fetch_yearly_statements)
-REPAIR_RULES = (YEAR, HALF, SHARES, MIRROR, REPEAT)
+REPAIR_RULES = (CURRENCY, YEAR, HALF, SHARES, MIRROR, REPEAT)
 HALF_NEWEST, HALF_CASH, SBC, PROFILE = ('half_row_newest', 'half_cash_flow', 'pay_in_shares',
                                         'profile_shares')
 FILING, FILING_SMALL = 'sec_filing', 'sec_filing_minor'   # flags of `sec_check`; the small ones: CSV only
@@ -107,7 +110,8 @@ WORDS = {REV: 'revenue', COGS: 'cost of revenue', GP: 'gross profit', OPI: 'oper
          CFO: 'operating cash flow', CAPEX: 'capital spending', FCF: 'free cash flow',
          CFF: 'financing cash flow', DIV: 'dividends', BUY: 'buybacks', ISSUED: 'share issues',
          PAYSH: 'pay in shares'}
-RULE_WORDS = {YEAR: 'yearly figure', FILING: "the company's own filing", HALF: 'half-year row',
+RULE_WORDS = {CURRENCY: 'Canadian dollars labelled USD', YEAR: 'yearly figure', FILING: "the company's own filing",
+              HALF: 'half-year row',
               SHARES: 'share count', MIRROR: 'mirrored payment quarter',
               REPEAT: 'repeated payment', HALF_NEWEST: 'newest half-year may be half',
               HALF_CASH: 'cash flow may be half', SBC: 'pay in shares missing',
@@ -1197,11 +1201,20 @@ def repair_panel(cdx_df, as_of=None, profile_map=None, yearly=None, years=None):
         #  PUBLISHED by then, as the scorer cuts it: filing date, else period end + a long lag.
         from pit_slice import availability_date
         keep &= (availability_date(out) <= pd.Timestamp(as_of)).to_numpy()
+    us, copied, alone, broken = {}, {}, [], []
+    try:
+        out, us, copied, alone = us_line.correct(out, keep.to_numpy())
+        copied = dict(copied)
+    except Exception as e:      # the other repairs go on, with the panel as it was
+        broken = ['the correction of Canadian dollars labelled USD failed and was not applied (%s: %s)' % (type(e).__name__, e)]
+        print('!!! TORONTO LISTINGS: ' + broken[0], flush=True)
     w = w[keep].sort_values(['source', '_d', '_pe', 'pos'], ascending=[True, False, False, True],
                             kind='mergesort')
     freq = rp.frequency_by_source(out)
     marks, undo = np.array([''] * len(out), dtype=object), {}
     records, touched, profile_map = [], {}, profile_map or {}
+    records += [{**dict.fromkeys(COLUMNS, ''), 'status': FLAG, 'source': 'all .TO', 'row': 0, 'rule': 'repair_failed', 'proof': x}
+                for x in broken]
     cols = [f for f in dict.fromkeys(RAW + ('period', 'reportedCurrency', 'date', 'periodEndDate'))
             if f in out.columns]
     view = out[cols]
@@ -1210,6 +1223,7 @@ def repair_panel(cdx_df, as_of=None, profile_map=None, yearly=None, years=None):
         if as_of is not None:
             yearly = yearly[(published(yearly) <= pd.Timestamp(as_of)).to_numpy()]
         by_year = dict(tuple(yearly.groupby('source', sort=False)))
+        by_year.update({s: by_year.get(u) for s, u in us.items()})      # the same company, in USD
     for source, g in w.groupby('source', sort=False):
         pos = g['pos'].to_numpy()
         sub = view.iloc[pos].copy()
@@ -1228,9 +1242,8 @@ def repair_panel(cdx_df, as_of=None, profile_map=None, yearly=None, years=None):
                 _pay_in_shares(c)
                 _profile(c, profile_map.get(source))
             stamped = None
-            if c.marks:
-                pre = out.iloc[pos].reset_index(drop=True)
-                post = pre.copy()
+            if c.marks or any(p in copied for p in pos):
+                pre, post = (x.iloc[pos].reset_index(drop=True) for x in (cdx_df, out))
                 for f, a in c.v.items():
                     hit = np.flatnonzero(~((a == c.vendor[f]) | (np.isnan(a) & np.isnan(c.vendor[f]))))
                     if len(hit):
@@ -1246,6 +1259,14 @@ def repair_panel(cdx_df, as_of=None, profile_map=None, yearly=None, years=None):
                                 % (type(e).__name__, e))]
             stamped = None
             c.marks, c.years = {}, []
+            for f in us_line.COPIED if source in us else ():     # its US figures go out as well
+                if f in out.columns:
+                    out.iloc[pos, out.columns.get_loc(f)] = cdx_df[f].iloc[pos].to_numpy()
+        if stamped is not None:
+            _us_line_records(c, pos, copied, us)
+        c.records += [c._rec(FLAG, i, CURRENCY, NI, c.at(NI, i), np.nan, 'figures are %.3f times what the vendor\'s own '
+                             'ratios say: Canadian dollars labelled USD; there is no US line to correct them' % r)
+                      for i, p in enumerate(pos) for q, r in alone if p == q]
         records += c.records
         if years is not None:
             years += [(source, y['end'], f, state) for y in c.years for f, state in y['state'].items()]
@@ -1265,6 +1286,18 @@ def repair_panel(cdx_df, as_of=None, profile_map=None, yearly=None, years=None):
     out[COLUMN] = marks
     out[ORIGINAL] = [json.dumps(undo[k]) if k in undo else '' for k in range(len(out))]
     return out, pd.DataFrame(records, columns=COLUMNS), touched
+
+
+def _us_line_records(c, pos, copied, us):
+    """One record a quarter for `us_line`: revenue or the first figure, the others with old and new value."""
+    for i, p in enumerate(pos):
+        new = copied.get(p)
+        if new:
+            f = next(iter(new))
+            c.records.append({**c._rec(REPAIR, i, CURRENCY, f, *new[f], 'Canadian dollars labelled USD; the US line '
+                                       '%s has the same quarter in USD' % us[c.source]), 'kind': PROVEN, 'also_moved':
+                              ', '.join('%s %s -> %s' % (g, _amt(a), _amt(b)) for g, (a, b) in new.items() if g != f)})
+            c.marks[i] = ['%s:%s' % (g, CURRENCY) for g in new] + c.marks.get(i, [])
 
 
 def vendor_figures(cdx_df):
