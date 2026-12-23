@@ -54,7 +54,7 @@ def test_classify_routes_only_names_every_other_rule_left_general():
     #  UNMAPPED -> general, the module's convention for a name with no sector
     assert lab['NOIND'] == 'general'
     #  the five existing cohorts are decided FIRST and cannot move
-    assert lab['MINE_OG'] == 'Mining'
+    assert lab['MINE_OG'] == co.MATERIALS         # Basic Materials; its industry is no miner's
     assert lab['REIT_OG'] == 'REIT'
     assert lab['BANK_OG'] in (co.FIN2_MANAGER, co.FIN3_BALSHEET)
 

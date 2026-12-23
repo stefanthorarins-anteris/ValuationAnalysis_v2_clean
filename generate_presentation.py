@@ -52,6 +52,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scoringWeights as sw
 import stage2_metrics as sm
 import flag_filter
+import category_order as cato
 import list_order
 import consolidated_pairs
 import pick_review
@@ -66,6 +67,7 @@ log = logging.getLogger(__name__)
 # ============================================================================
 # CONSTANTS & CONFIGURATION
 # ============================================================================
+CODE_DIR = os.path.dirname(os.path.abspath(__file__))   # imports: this checkout, so a worktree never mixes in the main one
 VALUATION_REPO = Path(r"C:\Users\stefanthorarinsson\Documents\Projects\ValuationAnalysis_v2_clean")
 DEFAULT_RUN_DIR = Path(r"C:\Users\stefanthorarinsson\Documents\HomeGDrive")
 
@@ -98,8 +100,16 @@ PLAYBOOK_METRICS = [
     'earningsVsHistory', 'nonOperatingShare',
 ]
 
-COHORTS = ['REIT', 'Mining', 'InvestmentVehicle', 'FinManager', 'BalanceSheetFin',
-           'EnergyShipping']   # 2026-12-20: carveOut.SIDE_COHORTS order
+COHORTS = ['REIT', 'Mining', 'Materials', 'InvestmentVehicle', 'FinManager', 'BalanceSheetFin',
+           'EnergyShipping']   # carveOut.SIDE_COHORTS order
+
+
+def cohort_title(label, labels):
+    """The name a category is shown by.  'Mining' is the miners only where the run also has the
+    'Materials' list; `labels` = the lists of this run."""
+    return 'Miners' if label == 'Mining' and 'Materials' in labels else label
+
+
 
 # Section-G / distribution-bar metric mapping.
 #   label       : display label
@@ -541,12 +551,15 @@ def flag_filter_banner(report):
             'this run\'s other artifacts.</div></div>')
 
 
-def list_order_banner(postrank_df):
+def list_order_banner(postrank_df, sidelists=None):
     """Run-level card saying what orders the general list, when that is not AggScore
     (Stefán, 2026-12-22; `list_order`).  '' on an AggScore-ordered run -- the old filter 3, or
     any older run -- so those decks are unchanged."""
     if not list_order.agg_is_information(postrank_df):
         return ''
+    own = [k for k, sd in (sidelists or {}).items() if sd and cato.label_of(sd.get('postRank'))]
+    categories = (' Each category list has its own rule, given above its pages.' if own
+                  else ' The category lists are still ordered by AggScore.')
     info = list_order.summary(postrank_df)
     if list_order.order_of(postrank_df) == list_order.NEW_FILTER3:
         rule = ('The general list is in <strong>new filter 3</strong> order, highest first (ties: '
@@ -577,7 +590,28 @@ def list_order_banner(postrank_df):
             + ('' if effect.startswith('shown but') else ' apart from ties') + ': '
             'its metrics, weights, single-metric cap and soft penalties '
             f'({info["n_with_soft_penalty"]} of {info["n_names"]} general names carry one) are '
-            f'{effect}. The category lists are still ordered by AggScore.</div>')
+            f'{effect}.{categories}</div>')
+
+
+def category_order_banner(frame):
+    """What orders one category list, above its pages; '' on a run from before `category_order`."""
+    if not (cato.label_of(frame) or cato.fallback_reason(frame)):
+        return ''
+    text = escape(cato.basis_text(frame)).replace(escape(cato.UNTESTED), '<strong>%s</strong>' % cato.UNTESTED)
+    if cato.fallback_reason(frame):
+        text = '<strong>%s</strong>' % text
+    else:
+        n = int(frame[cato.OF].iloc[0])
+        text += (' %d companies ranked; %s on the list. AggScore is information only.' % (
+            n, 'the first %d are' % cato.PUBLISHED if n > cato.PUBLISHED else 'all are'))
+    return '<div class="industry-counter"><span class="ic-head">List order</span> %s</div>\n' % text
+
+
+def category_order_html(row):
+    """One company's parts and figures on a category page, in plain words; '' elsewhere."""
+    return ''.join('<div class="meta-row"><span><strong>%s:</strong> %s</span></div>' % (escape(k), escape(t))
+                   for k, t in cato.in_words(row).items()) + (
+        '<div class="meta-row"><span>%s</span></div>\n            ' % cato.UNTESTED if cato.in_words(row) else '')
 
 
 def flag_filter_warning(report, ticker):
@@ -688,7 +722,7 @@ def build_rpy_map(cdx_df):
         banner = ("\n" + "!" * 78 + "\n"
                   "!!! REPORTING-FREQUENCY MAP UNAVAILABLE -- TTM BASIS DEGRADED !!!\n"
                   "!!! Every source is being treated as QUARTERLY, so a SEMI-ANNUAL filer's  !!!\n"
-                  "!!! 'TTM' sums TWENTY-FOUR months again (Sloan/FFO/P-FFO affected) and is !!!\n"
+                  "!!! 'TTM' sums TWENTY-FOUR months again (Sloan, price/cash flow) and is    !!!\n"
                   "!!! compared against 12-month bars. The page carries a visible banner.    !!!\n"
                   f"!!! Cause: {_RPY_MAP_STATUS}\n"
                   + "!" * 78 + "\n")
@@ -731,7 +765,7 @@ def rpy_basis_banner():
     return ('<div class="basis-warning"><strong>⚠ REPORTING-BASIS WARNING —</strong> the '
             'filing-frequency classification is unavailable, so every company is treated as a '
             'quarterly filer. For any SEMI-ANNUAL filer the "TTM" figures on this page sum '
-            'TWENTY-FOUR months (Sloan accruals, FFO/share, P/FFO) and are compared against '
+            'TWENTY-FOUR months (Sloan accruals, price / operating cash flow) and are compared against '
             'twelve-month bars, so those numbers and their 🚩/verdict icons are NOT reliable '
             f'for such names. Status: {escape(_RPY_MAP_STATUS)}.</div>')
 
@@ -910,8 +944,8 @@ def _rpy_from_frame(df):
 #      they are extended-pool members.
 #
 #  WHY ABSTAIN RATHER THAN SUM WHAT IS THERE.  These figures feed ratios and per-share
-#  quantities that are compared against annual benchmarks (a "> 4x" leverage bar, a P/FFO, an
-#  AFFO payout).  A sum over a different span is not a smaller measurement of the same thing,
+#  quantities that are compared against annual benchmarks (a "> 4x" leverage bar, a price to
+#  operating cash flow, a payout).  A sum over a different span is not a smaller measurement of the same thing,
 #  it is a different quantity wearing the same units -- and the consumer has no way to tell.
 #  NaN is a state every consumer here already handles.
 def ttm_sum(df, col, rpy=None):
@@ -1080,10 +1114,12 @@ def compute_interest_coverage_newest(df):
     return op_inc / int_exp
 
 
-def compute_ffo_per_share(df, rpy=None):
-    """REIT FFO per share (proxy): (netIncome + D&A) / weightedAverageShsOut (TTM).
-    A LEVEL (not ratio-cancelling): it flows into P/FFO against a point-in-time market cap,
-    so a 24-month sum would understate P/FFO for a semi-annual filer."""
+def compute_ni_da_per_share(df, rpy=None):
+    """REIT page: (net income + D&A) / shares over twelve months.  NOT FFO: net income holds the
+    changes in the value of the buildings (most of the list is European), and the vendor does not
+    give them separately, so no FFO can be made from this data (Stefán, 2026-12-23).
+    A LEVEL (not ratio-cancelling): its price multiple uses a point-in-time market cap, so a
+    24-month sum would understate the multiple for a semi-annual filer."""
     if df is None or df.empty:
         return np.nan
     ni_ttm = ttm_sum(df, 'netIncome', rpy)
@@ -1094,17 +1130,12 @@ def compute_ffo_per_share(df, rpy=None):
     return (ni_ttm + da_ttm) / shares
 
 
-def compute_ffo_yield(mktcap, ffo_per_share):
-    """Compute FFO yield (marketCap / TTM FFO)."""
-    if mktcap is None or ffo_per_share is None:
-        return np.nan
-    mktcap = safe_float(mktcap)
-    ffo = safe_float(ffo_per_share)
-    if np.isnan(mktcap) or np.isnan(ffo) or ffo == 0 or mktcap == 0:
-        return np.nan
-    # FFO total = ffo_per_share * shares, but we'll use marketCap / FFO directly
-    # This is approximate; ideally would need share count
-    return mktcap / (ffo_per_share * 1e6)  # Rough approximation
+def compute_price_to_ocf(df, rpy=None):
+    """Market cap / operating cash flow of the last twelve months (building revaluations are not in
+    it).  NaN unless the cash flow is positive."""
+    cap = latest_row_value(df, 'marketCap')
+    cfo = ttm_sum(df, 'netCashProvidedByOperatingActivities', rpy)
+    return cap / cfo if cap > 0 and cfo > 0 else np.nan
 
 
 def compute_ltv_proxy(df):
@@ -1631,7 +1662,7 @@ VERDICT_FLOORS = {
     'freeCashFlowYield':   dict(floor=0.0, bad='below', note='floor: <0 caution (negative FCF yield)'),
     'earnYield':           dict(floor=0.0, bad='below', note='floor: <0 caution (negative earnings yield)'),
     'cash_conv':           dict(floor=0.0, bad='below', note='floor: <0 caution (FCF and net income disagree in sign)'),
-    'affo_payout':         dict(floor=1.0, bad='above', note='floor: >1.0 caution (AFFO payout exceeds AFFO)'),
+    'ni_da_payout':         dict(floor=1.0, bad='above', note='floor: >1.0 caution (dividends exceed net income + D&A - capex)'),
 }
 # A.2 gray metrics -> always ⚪ (no honest standalone rule; can still receive a 🚩).
 VERDICT_GRAY = {
@@ -1647,7 +1678,7 @@ VERDICT_GRAY = {
     'peRatio', 'pbRatio', 'bVpRatio', 'tbVpRatio', 'grossProfitMargin', 'op_margin',
     'effective_tax', 'dso', 'inv_days', 'returnOnEquity', 'RoA', 'revenueGrowth',
     'freeCashFlowPerShareGrowth', 'net_debt_ebitda', 'CycleHeat', 'AggScore', 'moatScore',
-    'p_ffo', 'ffo_per_share', 'ltv', 'nav',
+    'p_ocf', 'p_ni_da', 'ni_da_per_share', 'ltv', 'nav',
     #  No honest standalone traffic-light: both are scored on a fixed ruler against the
     #  screened universe, and the score column already says how much they cost.
     'earningsVsHistory', 'nonOperatingShare',
@@ -1837,21 +1868,21 @@ def _sloan_recomputed(g, rpy=None):
     return (ni - cfo) / avg_ta
 
 
-def _p_ffo_reducer(g, rpy=None):
-    ffo_ps = compute_ffo_per_share(g, rpy)
+def _p_ni_da_reducer(g, rpy=None):
+    per_share = compute_ni_da_per_share(g, rpy)
     shares = latest_row_value(g, 'weightedAverageShsOut')
     mktcap = latest_row_value(g, 'marketCap')
-    if np.isnan(ffo_ps) or np.isnan(shares) or np.isnan(mktcap) or ffo_ps * shares == 0:
+    if np.isnan(per_share) or np.isnan(shares) or np.isnan(mktcap) or per_share * shares == 0:
         return np.nan
-    return mktcap / (ffo_ps * shares)
+    return mktcap / (per_share * shares)
 
 
-def _affo_payout_reducer(g, rpy=None):
-    # RATIO-CANCELLING (12-month dividends over a 12-month AFFO), but windowed correctly too.
+def _ni_da_payout_reducer(g, rpy=None):
+    # RATIO-CANCELLING (12-month dividends over a 12-month net income + D&A - capex), but windowed correctly too.
     div = abs(ttm_sum(g, 'dividendsPaid', rpy))
-    ffo = ttm_sum(g, 'netIncome', rpy) + ttm_sum(g, 'depreciationAndAmortization', rpy)
+    ni_da = ttm_sum(g, 'netIncome', rpy) + ttm_sum(g, 'depreciationAndAmortization', rpy)
     capex = ttm_sum(g, 'netCashProvidedByOperatingActivities', rpy) - ttm_sum(g, 'freeCashFlow', rpy)
-    denom = ffo - capex
+    denom = ni_da - capex
     if np.isnan(div) or np.isnan(denom) or denom <= 0:
         return np.nan
     return div / denom
@@ -1875,8 +1906,9 @@ def _ext_reducer(g, rpy=None):
         'dso': latest_row_value(g, 'daysSalesOutstanding'),
         'inv_days': latest_row_value(g, 'daysOfInventoryOutstanding'),
         'sloan': _sloan_recomputed(g, rpy),
-        'p_ffo': _p_ffo_reducer(g, rpy),
-        'affo_payout': _affo_payout_reducer(g, rpy),
+        'p_ocf': compute_price_to_ocf(g, rpy),
+        'p_ni_da': _p_ni_da_reducer(g, rpy),
+        'ni_da_payout': _ni_da_payout_reducer(g, rpy),
         'ltv': compute_ltv_proxy(g),
     })
 
@@ -1962,7 +1994,7 @@ def build_extended_pools(data):
         per = (pd.DataFrame.from_dict(_rows, orient='index') if _rows
                else pd.DataFrame(columns=[
                    'op_margin', 'fcf_margin', 'interest_coverage', 'net_debt_ebitda',
-                   'effective_tax', 'dso', 'inv_days', 'sloan', 'p_ffo', 'affo_payout', 'ltv']))
+                   'effective_tax', 'dso', 'inv_days', 'sloan', 'p_ocf', 'p_ni_da', 'ni_da_payout', 'ltv']))
         per.index.name = 'source'
 
         # Merge the non-dup moat components (markers + pools) from moatdf.
@@ -2249,7 +2281,7 @@ def load_run_data(run_dir, valuation_repo, run_date=None):
     #  is deliberately absent from this module -- including from these comments.
     profile_map = {}
     try:
-        sys.path.insert(0, str(valuation_repo))
+        sys.path.insert(0, CODE_DIR)
         import carveOut as _co_pm
         profile_map = _co_pm.profile_map_for_run(run_dir, run_date)
     except Exception as _e:
@@ -2283,7 +2315,7 @@ def load_run_data(run_dir, valuation_repo, run_date=None):
                          os.path.join('output', 'VendorContaminationFlags_{d}.csv'))
     if _cont_f:
         try:
-            sys.path.insert(0, str(valuation_repo))
+            sys.path.insert(0, CODE_DIR)
             import vendor_contamination as _vc
             clone_map = _vc.clone_counterparts(path=_cont_f)
             log.info(f"    Contamination: {os.path.basename(_cont_f)} "
@@ -2310,7 +2342,7 @@ def load_run_data(run_dir, valuation_repo, run_date=None):
             log.info(f'run FX table unavailable: {type(_e).__name__}: {_e}')
     if not fx_table:
         try:
-            sys.path.insert(0, str(valuation_repo))
+            sys.path.insert(0, CODE_DIR)
             import carveOut as _co_fx
             fx_table = dict(_co_fx.FX_TO_USD)
             fx_label = 'fx=anchors'
@@ -2337,7 +2369,7 @@ def load_run_data(run_dir, valuation_repo, run_date=None):
     # General, sub-bands empty (the render then labels/skips rather than misbanding).
     marketcap_bands_info = None
     try:
-        sys.path.insert(0, str(valuation_repo))
+        sys.path.insert(0, CODE_DIR)
         import carveOut as _co
         _bnames = (dict(zip(tickers_df['symbol'], tickers_df['name']))
                    if tickers_df is not None and 'symbol' in getattr(tickers_df, 'columns', [])
@@ -2413,7 +2445,7 @@ def compute_cohort_percentiles(data):
       carve names -> their carve cohort's pool.
     """
     try:
-        sys.path.insert(0, str(VALUATION_REPO))
+        sys.path.insert(0, CODE_DIR)
         import reviewReference as rr
 
         postrank_df = data['postrank_df']
@@ -2460,7 +2492,8 @@ def compute_cohort_percentiles(data):
         all_names = set(membership['general'])
         for cohort_label in COHORTS:
             all_names |= set(membership.get(cohort_label, []))
-        raw_all = rr._pool_raw_fast(list(all_names), cdx_df, nq=16)
+        raw_all = rr._pool_raw_fast(list(all_names), cdx_df, nq=16, pool={
+            t: lab for lab, names in membership.items() for t in names})
         raw_all = rr._merge_moat({'_': raw_all}, moatdf)['_']
         # SAME annualization as the pools above -- raw_all feeds the markers, raw_metric(),
         # Section C's displayed values and the verdict/flag rule inputs, so it must match.
@@ -3010,7 +3043,7 @@ class PresentationBuilder:
         piotroski = self.raw_metric(ticker, 'Piotroski')
         fcf_share_growth = self.raw_metric(ticker, 'freeCashFlowPerShareGrowth')
         sloan_val = self.ext_val(ticker, 'sloan')
-        affo = self.ext_val(ticker, 'affo_payout')
+        ni_da_payout = self.ext_val(ticker, 'ni_da_payout')
         mk = self.markers.get(ticker, {})
         bvp = safe_float(mk.get('bVpRatio', np.nan)); tbvp = safe_float(mk.get('tbVpRatio', np.nan))
         moat = self.get_moat_components(ticker)
@@ -3082,7 +3115,7 @@ class PresentationBuilder:
             'freeCashFlowYield':       compute_verdict('freeCashFlowYield', fcf_yield, cohort_label),
             'earnYield':               compute_verdict('earnYield', earn_yield, cohort_label),
             'cash_conv':               compute_verdict('cash_conv', cash_conv, cohort_label, low_conf=denom_weak),
-            'affo_payout':             compute_verdict('affo_payout', affo, cohort_label),
+            'ni_da_payout':             compute_verdict('ni_da_payout', ni_da_payout, cohort_label),
             # A.2 gray metrics (always ⚪; may still receive a 🚩)
             'returnOnEquity':          compute_verdict('returnOnEquity', roe, cohort_label),
             'RoA':                     compute_verdict('RoA', roa, cohort_label),
@@ -3462,6 +3495,8 @@ class PresentationBuilder:
     @staticmethod
     def _agg_info_note(row):
         """The 'information only' label beside AggScore on the same pages; '' otherwise."""
+        if not np.isnan(safe_float(row.get(cato.SCORE, np.nan))):
+            return ' <span class="pctile">(information only, does not set the order)</span>'
         if np.isnan(safe_float(row.get(list_order.STAGE1_COLUMN, np.nan))):
             return ''
         return ' <span class="pctile">(information only%s)</span>' % (
@@ -3479,9 +3514,9 @@ class PresentationBuilder:
 
         agg_score = row.get('AggScore', '—')
         #  WHICH SCORE SET THIS NAME'S RANK (`list_order`).  Both '' on a row ordered by
-        #  AggScore: a category side list, the old filter 3, an older run.
+        #  AggScore: a category list with `category_order` off, the old filter 3, an older run.
         stage1_html = self._stage1_score_html(row)
-        nf3_html = self._new_filter3_html(row, self._reporting_currency(ticker))
+        nf3_html = self._new_filter3_html(row, self._reporting_currency(ticker)) or category_order_html(row)
         agg_note = self._agg_info_note(row)
 
         # PRICE -- SOURCED FROM THE AggScore CSV AND LABELLED WITH ITS CURRENCY.
@@ -3540,7 +3575,7 @@ class PresentationBuilder:
         freq_label, freq_inferred = reporting_frequency(ticker, self.data.get('cdx_df'))
         freq_tag = ' <span class="pctile">(inferred from filing cadence)</span>' if freq_inferred else ''
         freq_title = ('Filing frequency. Drives every trailing-twelve-month window on this page '
-                      '(Sloan accruals, FFO/share, P/FFO, FCF vs NI). '
+                      '(Sloan accruals, price / operating cash flow, FCF vs NI). '
                       + ('INFERRED from the date cadence — this run predates the pipeline stamping '
                          'reportingFrequency at ingest.' if freq_inferred
                          else 'From the pipeline ingest verdict (reportingFrequency).'))
@@ -3665,40 +3700,40 @@ class PresentationBuilder:
 
         if cohort_label == 'REIT':
             # REIT-specific metrics (all from cdx_df raw values, not z-scores)
-            # rpy EXPLICIT: FFO is a 12-month FLOW feeding P/FFO against a point-in-time
-            # market cap, so a wrong window would misprice a semi-annual REIT (~2x) AND
-            # mis-position its dot against the rpy-correct pool.
-            ffo_per_share = compute_ffo_per_share(cdx_df, rpy_for_source(ticker))
-            # P/FFO = marketCap / TTM FFO (where FFO = ffo_per_share * shares)
-            shares = latest_row_value(cdx_df, 'weightedAverageShsOut')
-            ffo_total = ffo_per_share * shares if ffo_per_share and shares and not np.isnan(ffo_per_share) and not np.isnan(shares) else np.nan
-            p_ffo = mktcap / ffo_total if mktcap and ffo_total and not np.isnan(mktcap) and not np.isnan(ffo_total) else np.nan
+            # rpy EXPLICIT: twelve-month FLOWS against a point-in-time market cap, so a wrong
+            # window would misprice a semi-annual REIT (~2x) AND mis-position its dot.
+            rpy = rpy_for_source(ticker)
+            ni_da_per_share = compute_ni_da_per_share(cdx_df, rpy)
+            p_ni_da = _p_ni_da_reducer(cdx_df, rpy)
+            p_ocf = compute_price_to_ocf(cdx_df, rpy)
             ltv = compute_ltv_proxy(cdx_df)
             pb_ratio = latest_row_value(cdx_df, 'pbRatio')
-            # REIT-cohort peer bars (winsorized, min-N; REIT n=245). FFO/share is per-share
+            # REIT-cohort peer bars (winsorized, min-N; REIT n=245). The per-share figure is in
             # currency -> no bar; NAV/P-B uses the canonical bVpRatio bar in Section G (rule 4).
-            pffo_bar = self.ext_bar(cohort_label, 'p_ffo', p_ffo)
+            pocf_bar = self.ext_bar(cohort_label, 'p_ocf', p_ocf)
+            p_ni_da_bar = self.ext_bar(cohort_label, 'p_ni_da', p_ni_da)
             ltv_bar = self.ext_bar(cohort_label, 'ltv', ltv)
-            affo = self.ext_val(ticker, 'affo_payout')
-            affo_bar = self.ext_bar(cohort_label, 'affo_payout', affo)
+            ni_da_payout = self.ext_val(ticker, 'ni_da_payout')
+            payout_bar = self.ext_bar(cohort_label, 'ni_da_payout', ni_da_payout)
 
             html = f"""
             <div class="section-c valuation">
                 <h3>Valuation Ratios (REIT)</h3>
                 <table class="metrics-table">
-                    <tr><td><strong>FFO/Share (proxy)</strong></td><td>{ratio_format(ffo_per_share)}</td><td>TTM (per-share, no bar)</td></tr>
-                    <tr><td><strong>P/FFO</strong></td><td>{ratio_format(p_ffo)} {pffo_bar}</td><td>(proxy)</td></tr>
-                    <tr><td><strong>AFFO Payout (proxy)</strong></td><td>{pct_format(affo)}{self._vf(ev, 'affo_payout')} {affo_bar}</td><td>|div|/(FFO−capex)</td></tr>
+                    <tr><td><strong>Price / operating cash flow</strong></td><td>{ratio_format(p_ocf)} {pocf_bar}</td><td>last 12 months; building revaluations are not in it</td></tr>
+                    <tr><td><strong>Price / (net income + depreciation)</strong></td><td>{ratio_format(p_ni_da)} {p_ni_da_bar}</td><td>last 12 months; not FFO: includes building revaluations</td></tr>
+                    <tr><td><strong>Net income + depreciation, per share</strong></td><td>{ratio_format(ni_da_per_share)}</td><td>last 12 months (no bar); same caveat</td></tr>
+                    <tr><td><strong>Dividends / (net income + depreciation − capex)</strong></td><td>{pct_format(ni_da_payout)}{self._vf(ev, 'ni_da_payout')} {payout_bar}</td><td>last 12 months; same caveat</td></tr>
                     <tr><td><strong>LTV (proxy)</strong></td><td>{pct_format(ltv)} {ltv_bar}</td><td>debt/assets</td></tr>
                     <tr><td><strong>NAV Disc/Prem (proxy)</strong></td><td>{ratio_format(pb_ratio)}</td><td>P/B proxy (see B/P bar, §G)</td></tr>
                 </table>
-                <div class="gap-note">[cap-rate, occupancy, WALE not obtainable from filter data]</div>
+                <div class="gap-note">[FFO, cap-rate, occupancy, WALE not obtainable from filter data]</div>
             </div>
             """
             return html
 
-        elif cohort_label == 'Mining':
-            # Mining-specific metrics (raw values from cdx_df, not z-scores)
+        elif cohort_label in ('Mining', 'Materials'):
+            # Mining and Materials metrics (raw values from cdx_df, not z-scores)
             # ANNUAL multiple from the extended pool (= the marker its bar is drawn against
             # and the basis R4's "> 4x" limb uses); the raw cdx field is per-period.
             net_debt_ebitda = self.ext_val(ticker, 'net_debt_ebitda')
@@ -3712,13 +3747,13 @@ class PresentationBuilder:
 
             html = f"""
             <div class="section-c valuation">
-                <h3>Valuation Ratios (Mining)</h3>
+                <h3>Valuation Ratios ({cohort_title(cohort_label, self.data.get('carveout_sidelists') or {})})</h3>
                 <table class="metrics-table">
                     <tr><td><strong>Net Debt/EBITDA (ann.)</strong></td><td>{ratio_format(net_debt_ebitda)}x {nde_bar}</td><td>annual EBITDA · trailing EBITDA distorts cyclicals</td></tr>
                     <tr><td><strong>Free Cash Flow</strong></td><td>{ratio_format(fcf)}</td><td>latest Q (currency, no bar)</td></tr>
                     <tr><td><strong>CycleHeat</strong> {orient_chip('CycleHeat', cohort_label)}</td><td>{ratio_format(cycleheat)} {ch_bar}</td><td>{'context only (w = 0)' if pool_weight('CycleHeat', cohort_label) == 0 else 'scored penalty'}</td></tr>
                 </table>
-                <div class="gap-note">[AISC, cost-curve, reserve-life not obtainable from filter data]</div>
+                {'<div class="gap-note">[AISC, cost-curve, reserve-life not obtainable from filter data]</div>' if cohort_label == 'Mining' else ''}
             </div>
             """
             return html
@@ -3772,7 +3807,7 @@ class PresentationBuilder:
             <div class="section-c valuation">
                 <h3>Valuation Ratios (InvestmentVehicle)</h3>
                 <table class="metrics-table">
-                    <tr><td><strong>P/B (NAV proxy)</strong></td><td>{ratio_format(pb)}</td><td>disc to NAV</td></tr>
+                    <tr><td><strong>P/B (NAV proxy)</strong></td><td>{ratio_format(pb)}</td><td>disc to NAV; newest report at its own quarter-end price, the figure the score uses</td></tr>
                     <tr><td><strong>ROE (ann.)</strong> {orient_chip('returnOnEquity')}</td><td>{pct_format(roe)}{self._vf(ev, 'returnOnEquity')} {roe_bar}</td><td>annualized (pool basis)</td></tr>
                     <tr><td><strong>ROIC (ann.)</strong> {orient_chip('returnOnCapitalEmployed')}</td><td>{ratio_format(roic)}{self._vf(ev, 'returnOnCapitalEmployed')} {roic_bar}</td><td>annualized (pool basis)</td></tr>
                 </table>
@@ -4093,7 +4128,7 @@ class PresentationBuilder:
 
         html = f"""
         <div class="section-g cohort">
-            <h3>Peer Distribution (Cohort: {cohort_label})</h3>
+            <h3>Peer Distribution (Cohort: {cohort_title(cohort_label, self.data.get('carveout_sidelists') or {})})</h3>
             <div class="cohort-metrics">
         """
 
@@ -4220,7 +4255,7 @@ class PresentationBuilder:
         <div class="name-page" id="{ticker}">
             <div class="page-header">
                 <h1>{ticker}</h1>
-                <p class="rank-info">Rank #{rank} | Cohort: {cohort_label}</p>
+                <p class="rank-info">Rank #{rank} | Cohort: {cohort_title(cohort_label, self.data.get('carveout_sidelists') or {})}</p>
             </div>
         """
 
@@ -4314,13 +4349,13 @@ class PresentationBuilder:
                    #  composition facts about the pool the reader is looking at.
                    + veto_scope_banner(self.data.get('stage1_veto'))
                    + flag_filter_banner(self.data.get('flag_filter'))
-                   + list_order_banner(postrank_df)
+                   + list_order_banner(postrank_df, carveout_sidelists)
                    + vendor_repairs_banner(self.data.get('vendor_repairs'))
                    + suspicious_figures_banner(self.data.get('suspicious_figures'))
                    + pick_review.table_html(*reviews, general_top20)
                    + price_room.table_html(self.data.get('price_room'), [('General top 20', general_top20)]
                                            + [(self._BAND_TITLES.get(b, b), t) for b, t in band_names.items()
-                                              if b != 'General'] + list(cohort_names.items()))
+                                              if b != 'General'] + [(cohort_title(c, cohort_names), t) for c, t in cohort_names.items()])
                    + self._icon_legend())
         if banded:
             # PRIMARY: banded partition. Each general-pool name renders once, under its
@@ -4349,7 +4384,8 @@ class PresentationBuilder:
 
         # Sector cohort sections (orthogonal; unchanged).
         for cohort_label, tickers in cohort_names.items():
-            content += f'<div class="cohort-section"><h1>Cohort: {cohort_label}</h1></div>\n'
+            content += f'<div class="cohort-section"><h1>Cohort: {cohort_title(cohort_label, cohort_names)}</h1></div>\n'
+            content += category_order_banner((carveout_sidelists.get(cohort_label) or {}).get('postRank'))
             content += self._render_pages(tickers, cohort_label)
 
         content += "</div>"
@@ -4416,7 +4452,7 @@ class PresentationBuilder:
         for cohort_label, tickers in cohort_tickers.items():
             nav += f"""
             <div class="nav-section">
-                <h4>{cohort_label}</h4>
+                <h4>{cohort_title(cohort_label, cohort_tickers)}</h4>
             """
             for ticker in tickers:
                 nav += f'<a href="#{ticker}">{ticker}</a>\n'
@@ -4430,7 +4466,10 @@ class PresentationBuilder:
     def _icon_legend(self):
         """Small self-documenting legend for the verdict icons + flag confidence tiers."""
         _info = list_order.agg_is_information((getattr(self, 'data', None) or {}).get('postrank_df'))
-        _cov = ('AggScore (which sets the rank on the category lists only)' if _info
+        _own = any(sd and cato.label_of(sd.get('postRank')) for sd in ((getattr(self, 'data', None) or {}).get(
+            'carveout_sidelists') or {}).values())
+        _cov = ('AggScore (information only)' if _info and _own else
+                'AggScore (which sets the rank on the category lists only)' if _info
                 else 'the rank')
         return (
             '<div class="icon-legend">'
@@ -4503,7 +4542,7 @@ class PresentationBuilder:
         for cohort_label, tickers in cohort_tickers.items():
             nav += f"""
             <div class="nav-section">
-                <h4>{cohort_label}</h4>
+                <h4>{cohort_title(cohort_label, cohort_tickers)}</h4>
             """
             for ticker in tickers:
                 nav += f'<a href="#{ticker}">{ticker}</a>\n'

@@ -1212,7 +1212,8 @@ def test_Q44_every_carve_label_the_pipeline_can_emit_has_a_STATED_validity():
     noticing.  Read off `classify`'s own source so the two cannot drift."""
     src = inspect.getsource(co.classify)
     emitted = {'general'}
-    for tok, const in (("label = 'REIT'", 'REIT'), ("label = 'Mining'", 'Mining')):
+    for tok, const in (("label = 'REIT'", 'REIT'), ('label, reason = mining_or_materials(', 'Mining'),
+                       ('label, reason = mining_or_materials(', co.MATERIALS)):
         assert tok in src
         emitted.add(const)
     for const in (co.FIN1_VEHICLE, co.FIN2_MANAGER, co.FIN3_BALSHEET):

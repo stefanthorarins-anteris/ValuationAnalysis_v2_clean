@@ -32,6 +32,8 @@ industrydic_fmp_*.pickle):
              misses.
   FIN-3 BalanceSheetFin : the residual financials -- banks, lenders (incl. consumer
              lenders, per CEO), insurers.  Everything financial not caught above.
+  Materials : since 2026-12-23 Mining is two lists, miners ('Mining') and the rest of that
+             sector ('Materials'), split by industry -- see MATERIALS below.
   EnergyShipping : FMP industry 'Marine Shipping' or any '* Oil & Gas *' industry, taken
              only from names the rules above left general (owner, 2026-12-20).  Scored on
              the GENERAL weight vector (no cohort vector) -- see ENERGY_SHIPPING below.
@@ -237,6 +239,36 @@ _NAME_BANK = re.compile(r'bancshares|bancorp|\bbank\b', re.IGNORECASE)
 REIT_SECTOR = 'Real Estate'
 MINING_SECTOR = 'Basic Materials'
 
+#  TWO LISTS FROM ONE SECTOR (Stefán, 2026-12-23: "Split into two lists").  'Mining' holds the miners
+#  (metals; also coal and uranium, which nobody else here digs), MATERIALS the rest: chemicals, cement
+#  and building materials, steel, paper and wood, fertiliser, packaging.  Both run on the Mining rules
+#  (`SAME_RULES_AS`): red-flag tests, weights, forensic verdict, page and order.  By the vendor's
+#  industry; a miner it files elsewhere is in MINERS_BY_HAND.  Only with the category orders on
+#  (`category_order.CATEGORY_ORDER`): off gives the single Mining list back.
+MATERIALS = 'Materials'
+SAME_RULES_AS = {MATERIALS: 'Mining'}
+MINER_INDUSTRIES = frozenset({
+    'Gold', 'Silver', 'Other Precious Metals', 'Other Precious Metals & Mining', 'Copper', 'Aluminum',
+    'Industrial Materials', 'Other Industrial Metals & Mining', 'Uranium', 'Coal'})
+MINERS_BY_HAND = {                    # the vendor files these under Steel; none of them makes steel
+    'LIF.TO': 'Labrador Iron Ore: owns a share of an iron ore mine and a royalty on it',
+    'CIA.TO': 'Champion Iron: an iron ore mine',
+    'BKI.TO': 'Black Iron: an iron ore project',
+    'ZIOC.L': 'Zanaga Iron Ore: an iron ore project',
+}
+
+
+def mining_or_materials(symbol, industry):
+    """(label, reason) of one 'Basic Materials' company.  Without an industry it goes to Materials."""
+    import category_order as cato
+    if not cato.on():
+        return 'Mining', ''
+    if symbol in MINERS_BY_HAND:
+        return 'Mining', 'by hand: ' + MINERS_BY_HAND[symbol]
+    if industry in MINER_INDUSTRIES:
+        return 'Mining', 'industry:' + industry
+    return MATERIALS, 'industry:%s' % industry if _has_industry(industry) else 'no industry'
+
 # Sector-map COVERAGE thresholds for partition_universe's guard (2026-08-02).
 # Measured, not chosen: the live maps cover 87.1% of the 2026-01-08 panel's 9,012
 # sources; a map authored by the 142-name test universe would cover 1.6% of that same
@@ -356,6 +388,7 @@ COHORT_FORENSIC_VALIDITY = {
     #  the way Q-66 measured Mining; the known cyclical caveat (a commodity-price swing moves SGI
     #  and GMI) is the same one the general pool always carried for these names.
     ENERGY_SHIPPING: True,
+    MATERIALS:      True,        # the same names, under the same verdict, as before the split
 }
 
 
@@ -507,6 +540,7 @@ COHORT_FORENSIC_REASON = {
                     'business',
     'Mining':       '',
     ENERGY_SHIPPING: '',
+    MATERIALS:      '',
     FIN1_VEHICLE:   'the Beneish / Montier / Sloan models do not apply to a closed-end fund, '
                     'investment trust or BDC -- it has no trade receivables, no inventory, '
                     'no cost of revenue and no depreciable plant, and its earnings are '
@@ -549,6 +583,9 @@ COHORT_FORENSIC_NOTE = {
               'M-score is usually an acquisition; and C >= 4 here is a RAMP-UP detector, '
               'because asset growth, inventory days, receivable days and the NI-CFO gap all '
               'rise together while a new mine is commissioned.',
+    MATERIALS: 'Beneish and Montier are calibrated on a general population. The figures measured for the '
+               'former Mining list, miners and materials together, showed more false alarms than in the '
+               'general pool; they were not measured for this list by itself.',
 }
 
 
@@ -727,8 +764,8 @@ if GENERAL_VECTOR_COHORTS & set(COHORT_WEIGHTS):
 
 #  EVERY SIDE COHORT, in presentation / partition order.  The single list every consumer
 #  (partition_universe, postBo, the deck, the pick log, reviewReference) iterates.
-SIDE_COHORTS = ('REIT', 'Mining', FIN1_VEHICLE, FIN2_MANAGER, FIN3_BALSHEET, ENERGY_SHIPPING)
-if set(SIDE_COHORTS) != _EXPECTED_COHORT_LABELS | GENERAL_VECTOR_COHORTS:
+SIDE_COHORTS = ('REIT', 'Mining', MATERIALS, FIN1_VEHICLE, FIN2_MANAGER, FIN3_BALSHEET, ENERGY_SHIPPING)
+if set(SIDE_COHORTS) != _EXPECTED_COHORT_LABELS | GENERAL_VECTOR_COHORTS | set(SAME_RULES_AS):
     raise RuntimeError('carveOut: SIDE_COHORTS %s != cohort-vector labels %s + general-vector '
                        'labels %s' % (SIDE_COHORTS, sorted(_EXPECTED_COHORT_LABELS),
                                       sorted(GENERAL_VECTOR_COHORTS)))
@@ -741,6 +778,7 @@ def cohort_weight_override(label):
     (the failure the import guard above names)."""
     if label in GENERAL_VECTOR_COHORTS:
         return None
+    label = SAME_RULES_AS.get(label, label)
     if label in COHORT_WEIGHTS:
         return COHORT_WEIGHTS[label]
     raise KeyError('carveOut: no weight decision for carve label %r -- add it to '
@@ -1903,10 +1941,10 @@ def _is_fin_manager(name):
 
 def classify(symbols, sector_map, fund, names, industry_map=None):
     """Return (label_series, reason_series) over `symbols`. label in
-    {'general','REIT','Mining','InvestmentVehicle','FinManager','BalanceSheetFin',
+    {'general','REIT','Mining','Materials','InvestmentVehicle','FinManager','BalanceSheetFin',
     'EnergyShipping'}.
 
-    REIT / Mining by sector. Within Financial Services, LAYERED:
+    REIT / Mining by sector (Mining against Materials: `mining_or_materials`). Within Financial Services, LAYERED:
       1. FIN-1 vehicle  (fingerprint + name -- BEFORE industry, which cannot tell
          a BDC/CEF from a manager);
       2. FIN-2 vs FIN-3 by INDUSTRY (the primary, clean signal);
@@ -1922,7 +1960,7 @@ def classify(symbols, sector_map, fund, names, industry_map=None):
         if sec == REIT_SECTOR:
             label = 'REIT'
         elif sec == MINING_SECTOR:
-            label = 'Mining'
+            label, reason = mining_or_materials(s, industry_map.get(s))
         elif sec == FINANCIAL_SECTOR:
             eq = fund['eq_assets'].get(s, np.nan) if s in fund.index else np.nan
             rev = fund['rev_assets'].get(s, np.nan) if s in fund.index else np.nan
@@ -4796,7 +4834,10 @@ def partition_universe(BoScore_df, cdx_df, tickers_df,
 
     general = bs_floored[bs_floored['carve_label'] == 'general'].reset_index(drop=True)
     cohorts = {}
+    import category_order as cato
     for lab in SIDE_COHORTS:
+        if lab == MATERIALS and not cato.on():
+            continue                  # one Mining list, as before the split
         cohorts[lab] = bs_floored[bs_floored['carve_label'] == lab].reset_index(drop=True)
 
     #  ENERGY / INDUSTRIALS NAMES THE INDUSTRY MAP COULD NOT RESOLVE (EnergyShipping, 2026-12-20;
@@ -4831,6 +4872,7 @@ def partition_universe(BoScore_df, cdx_df, tickers_df,
         'n_general': len(general),
         'n_REIT': len(cohorts['REIT']),
         'n_Mining': len(cohorts['Mining']),
+        'n_Materials': len(cohorts.get(MATERIALS, ())),
         'n_InvestmentVehicle': len(cohorts[FIN1_VEHICLE]),                 # FIN-1 post-floor (kept)
         'n_InvestmentVehicle_prefloor': int(len(veh)),                     # FIN-1 all caught (pre-floor)
         'n_FinManager': len(cohorts[FIN2_MANAGER]),                        # FIN-2 post-floor

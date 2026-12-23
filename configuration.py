@@ -425,7 +425,9 @@ def getDataFetchConfiguration(args):
             "PARTIAL-PIT: -asof applies ONLY the row-level availability slice "
             "(L1/L4). The cross-sectional baseline (L2, getAves2/bm_ave), the "
             "per-ticker means (L3), and DCF/beta substitution (L5/L6) are NOT yet "
-            "point-in-time -- this run STILL embeds L2/L3 lookahead. Do NOT treat "
+            "point-in-time -- this run STILL embeds L2/L3 lookahead. The order of the "
+            "general list (new_filter3) and of the category lists (category_order) also "
+            "reads reports published after the date. Do NOT treat "
             "its output as clean point-in-time.")
     else:
         as_of = None

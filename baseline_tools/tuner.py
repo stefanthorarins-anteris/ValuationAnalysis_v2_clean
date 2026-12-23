@@ -20,7 +20,8 @@ selected by LEAVE-ONE-WINDOW-OUT CV across the clean buy windows; ties break tow
 STRONGER lambda (parsimony).
 
 WHAT IT TUNES: AggScore, on the un-vetoed path.  AggScore orders the live general list only under
-`list_order.OLD_FILTER3`; it always orders the category lists.
+`list_order.OLD_FILTER3`; the category lists only under
+`category_order.AGGSCORE`.
 
 BeatRate itself is the rebalance engine's pooled per-sleeve beat-rate, which flows
 through the certified rc.beat_rate primitive.  The reoptimization window k is swept

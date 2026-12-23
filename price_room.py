@@ -7,7 +7,7 @@ company on every published list this adds:
   1. that price and its date, the price of the run day and its date, and the change in %;
   2. ROOM TO RISE: the smallest price rise, all else equal, at which it would no longer be a pick:
      (a) out of the top 20 of its list, (b) off the list itself (general: filter 1's top 100; a
-     category list: the first 25 of its category on the stage-1 score);
+     category list: its first 25 in its own order, `category_order`);
   3. how much of (a) the change since then has used;
   4. THE PRICE ITSELF: P/E and free cash flow yield over the last twelve months, at the score price and at
      the run-day price.  Where the company is still in at +200% the list gives no price limit, and the page
@@ -18,8 +18,8 @@ company on every published list this adds:
 HOW 2 IS DONE.  One company at a time.  Its newest row is copied with the price, the market cap and
 the vendor ratios built on them moved by the rise (`_raised`), and THE REAL SCORING CODE runs on
 it: `build_bometric_rows` + `simpleScore_fromDict` (stage 1), `new_filter3` through `list_order`
-(general order), `_compute_ticker_metrics` + `normalizeAndDropNA` + the share cap + `getAggScore`
-(category lists).  Everybody else stays as in the run.  First the run's own scores and order are
+(general order), `category_order` (category lists; when it is off, `_compute_ticker_metrics` + `normalizeAndDropNA` + the share cap +
+`getAggScore`).  Everybody else stays as in the run.  First the run's own scores and order are
 reproduced at a rise of 0; a list that does not come out the same gets "not known".  All of it reads
 `res['cdx_df']`; `_same_panel` refuses a run whose scoring read other figures than the ones saved there.
 The rises tried are `GRID` (`GRID_SIDE` for the top 20 of a category list), and the first step that loses the place is halved down to 0.1 point.
@@ -407,7 +407,7 @@ class _AggOrder:
                 one = raw[raw['source'] == s].reset_index(drop=True)
                 keep = one['DcfToPrice'].iloc[0] if 'DcfToPrice' in one else np.nan
                 pbr._compute_ticker_metrics(s, tf, pd.DataFrame(), self.stage1, SCORING_NQ, 1,
-                                            *self.dicts, one, rpy=self.panel.rpy[s])
+                                            *self.dicts, one, rpy=self.panel.rpy[s], pool=self.label)
                 if 'DcfToPrice' in one:
                     one['DcfToPrice'] = _num(keep) / (1 + pct / 100.0)
                 raw.loc[raw['source'] == s, raw.columns] = one[raw.columns].values
@@ -515,6 +515,49 @@ class _List:
             return None
         (test, x), = flips.items()
         return (test, self.place(s, x), self.place(s, self.panel.stage1(s, at))) if inside(s, at, x) else None
+
+
+class _CategoryList(_List):
+    """A category list in its own order (`category_order`): its whole pool is ranked again with one company at a
+    higher price, and the first `PUBLISHED` are the list."""
+
+    def __init__(self, label, res, sd, panel, pages):
+        import category_order as cato
+        self.label, self.panel, self.pages, self._places, self._orders = label, panel, set(pages), {}, {}
+        self.limit, self.listed = cato.PUBLISHED, set(sd['postRank']['source'])
+        scores = res['BoScore_df'].set_index('source')['score']
+        self.all1 = {s: float(scores[s]) for s in res['carve_full_membership'][label]}
+        self.stage1 = {s: self.all1[s] for s in self.listed}
+        self.saved = sd['category_order']['table'].set_index('source')
+        self.kinds = self.saved[cato.KIND]
+        self.got, _un, _w = cato.prepare(res['cdx_df'], list(self.all1), label)
+        self.raw = pd.DataFrame({s: cato.measure(p) for s, p in self.got.items()}).T.astype(float)
+        was = list(sd['postRank_predupe']['source'])
+        if self.order(None, 0) != list(self.saved.index) or self.order(None, 0)[:len(was)] != was:
+            raise PriceRoomError('the order of this list could not be reproduced')
+        self.removed = set(was) - self.listed         # a second line of the same company
+
+    def order(self, s, pct):
+        import category_order as cato
+        if (s, pct) not in self._orders:
+            raw, one = self.raw, self.all1
+            if s is not None and pct:
+                raw = raw.copy()
+                got = cato.measure(self.got[s], 1 + pct / 100.0)
+                raw.loc[s] = [got[c] for c in raw.columns]
+                one = {**one, s: self.panel.stage1(s, pct)}
+            self._orders[s, pct] = list(cato.rank(raw, one, self.label, self.kinds).index)
+        return self._orders[s, pct]
+
+    def on_list(self, s, pct, x=None):
+        return s in self.order(s, pct)[:self.limit]
+
+    def list_place(self, s, pct, x=None):
+        first = [t for t in self.order(s, pct)[:self.limit] if t not in self.removed]
+        return first.index(s) + 1 if s in first else None
+
+    def deciding_test(self, s, at, inside):
+        return None                                   # no yes/no test picks these lists
 
 
 def first_exit(inside, grid=GRID, step=STEP):
@@ -671,7 +714,8 @@ def build(res, run_date, run_dir='.', now=time.time):
     rows, jobs = {}, []
     for label, sd, listed, pages in lists:
         try:
-            one, why = _List(label, res, sd, panel, pages), ''
+            own = 'table' in (sd.get('category_order') or {}) if label != 'general' else False
+            one, why = (_CategoryList if own else _List)(label, res, sd, panel, pages), ''
         except Exception as e:
             one, why = None, _reason(e)
             print('!!! PRICE ROOM: no room to rise for the %s list: %s !!!' % (label, why), flush=True)

@@ -245,6 +245,7 @@ def collect(panel_path=None, verbose=True):
         fund = co._latest_fundamentals(cdx)
         lab, _rsn = co.classify(in_panel, sector_map, fund,
                                 {s: names_map.get(s, '') for s in in_panel}, industry_map)
+        lab = lab.replace(co.SAME_RULES_AS)      # Materials counts as Mining: one sector, two lists
 
         obs = {}
         for s in in_panel:

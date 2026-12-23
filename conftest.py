@@ -237,6 +237,7 @@ _REPO_ROOT_KEY = _os.path.normcase(_REPO_ROOT)
 _EVIDENCE_GLOBS = (
     'AdHocPenaltyBucket_*.csv',
     'AggScoreTop*.csv',
+    'CategoryRanking_*.csv',
     'CohortMetricStats*.csv',
     'ConsolidatedPairCandidates_*.csv',
     'CurrencyExclusionStatus_*.csv',

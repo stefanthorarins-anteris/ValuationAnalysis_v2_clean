@@ -165,6 +165,9 @@ def transfer_outputs_to_drive(transfer_dir, configdic, verbose=True):
         'VendorRepairs_*.csv',
         #  PRICE SINCE THE FILTER DATE and room to rise (Stefan, 2026-12-23), one row per listed company.
         'PriceRoom_*.csv',
+        #  CATEGORY RANKING (Stefan, 2026-12-23): every company of the six category lists, with the reason
+        #  for those not ranked.
+        'CategoryRanking_*.csv',
         #  The SINGLE-METRIC SHARE CAP REPORT (2026-09-01) -- every name the cap touched and
         #  every name it COULD NOT cap, with the share before and after.  It ships by exactly
         #  the rule stated above, and for the sharper reason that the uncappable case needs

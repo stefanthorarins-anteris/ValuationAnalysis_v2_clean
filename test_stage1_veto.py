@@ -25,7 +25,7 @@ import stage1_veto as sv
 #  THE FIVE COHORT LABELS the carve-out emits, and the ONE that is out of scope.  Named once so a
 #  pool added to `VETO_POOLS` without a decision here shows up as a failure rather than as a
 #  cohort nobody remembered to test.
-_IN_SCOPE = ('general', 'REIT', 'Mining', 'FinManager', 'BalanceSheetFin', 'EnergyShipping')
+_IN_SCOPE = ('general', 'REIT', 'Mining', 'Materials', 'FinManager', 'BalanceSheetFin', 'EnergyShipping')
 _OUT_OF_SCOPE = ('InvestmentVehicle',)
 
 
@@ -77,7 +77,7 @@ def test_the_flag_ships_ON_and_the_scope_is_pinned_as_POOL_PLUS_FLAG_SET_PAIRS()
     here, and the last assertion closes the third: a pool no longer in either list.
     """
     assert sv.ENABLED is True
-    assert tuple(sv.VETO_POOLS) == ('general', 'REIT', 'Mining', 'FinManager',
+    assert tuple(sv.VETO_POOLS) == ('general', 'REIT', 'Mining', 'Materials', 'FinManager',
                                     'BalanceSheetFin', 'EnergyShipping')
     #  Each cohort's set is the flags claimed DEFINED on its balance sheet -- every one a unity
     #  or a sign test, no cohort-specific threshold anywhere.
@@ -99,6 +99,8 @@ def test_the_flag_ships_ON_and_the_scope_is_pinned_as_POOL_PLUS_FLAG_SET_PAIRS()
         #  cohort: the REIT failure mode, reproduced.  The three that remain PARTITION the
         #  cohort instead (producer / explorer / balance-sheet floor).
         'Mining': ['cashRunwayOneYear', 'equityPositive', 'producerEbitdaPositive'],
+        #  The other half of the former Mining pool (Stefán, 2026-12-23), on the same flags.
+        'Materials': ['cashRunwayOneYear', 'equityPositive', 'producerEbitdaPositive'],
         'FinManager': ['CFOlessEarnings', 'returnOnAssets', 'uInterestCoverage'],
         #  ONE flag: a bank that cannot earn on its own asset base fails at the only thing its
         #  asset base is for.  `ebitda / interestExpense` is deliberately NOT copied from REIT --
@@ -659,7 +661,7 @@ def test_the_pools_override_lets_an_offline_AB_measure_a_cohort_without_mutating
     kept, rep = sv.apply_veto(_scores(src), _panel(src), pool_label='InvestmentVehicle',
                               enabled=True, pools=('general', 'InvestmentVehicle'))
     assert list(kept['source']) == ['GOOD'] and rep['applies'] is True
-    assert tuple(sv.VETO_POOLS) == ('general', 'REIT', 'Mining', 'FinManager',
+    assert tuple(sv.VETO_POOLS) == ('general', 'REIT', 'Mining', 'Materials', 'FinManager',
                                     'BalanceSheetFin', 'EnergyShipping'), \
         'the override mutated module state'
 

@@ -11,6 +11,7 @@ import numpy as np
 from tqdm import tqdm
 
 import adhoc_penalty as ap
+import category_order as cato
 import list_order as lo
 import metric_share_cap as msc
 import nan_policy as npol
@@ -43,9 +44,10 @@ ADHOC_PENALTY_COLUMN = ap.PENALTY_COLUMN
 def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
                        nq=16, as_of=None, weight_override=None, names=None,
                        dedup_issuers=True, pool_label=None, penalty_book=None,
-                       order_reference=None):
+                       order_reference=None, category_order=None):
     # order_reference : (reference, failure) from `list_order.build_reference`, for the new
     # filter-3 order of the GENERAL list.  Absent = that order falls back to stage-1, loudly.
+    # category_order : from `category_order.choose`, for a category list; None = AggScore order.
     # pool_label : names THIS pool in the missing-data fill report ('general' or a carve-out
     # cohort label).  Diagnostic only -- it reaches no scoring path.
     # as_of : point-in-time date D (default None).  as_of=None reproduces the live
@@ -58,7 +60,8 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
     # just the main vector: a carve-out cohort could give DcfToPrice a weight without the main
     # dict changing, and skipping the fetch would then silently blank a metric that scores.
     _assert_offline_dcf_is_score_neutral(weight_override)
-    #  WHAT ORDERS THIS LIST (`list_order.GENERAL_ORDER`; a category side list is always AggScore).
+    #  WHAT ORDERS THIS LIST (`list_order.GENERAL_ORDER`; a category side list has its own
+    #  rule in `category_order`, or AggScore order when that is not given).
     #  The stage-1 scores are read HERE, before any scoring, so a missing one stops the run at
     #  once instead of after the per-name loop.
     _order = lo.order_for(pool_label)
@@ -172,7 +175,7 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
         _compute_ticker_metrics(ticker, tempcdx, dcf, bstop, nq, tempcntr,
                                 postBmRankingDict, postNewRankingDict, postScoreMetric_df,
                                 rpy=rp.rows_per_year(freq_map, ticker),
-                                nan_reasons=_nan_reasons)
+                                nan_reasons=_nan_reasons, pool=pool_label)
 
         if tempcntr == 0:
             _safe_diagnose(_diagnose_first_ticker_metrics, ticker, postScoreMetric_df)
@@ -390,6 +393,9 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
     #  `psmdf_normalized` stays Stage-2's own frame, AggScore-descending, in the saved result.
     if _stage1_scores is not None:
         postRank = lo.publish(postRank, _stage1_scores, _order, *(order_reference or ()))
+    _by_category = category_order is not None and 'table' in category_order
+    if category_order is not None:
+        postRank = cato.publish(postRank, category_order)
 
     postRank_predupe = postRank.copy()
     postRank, issuer_dupes_dropped = _dedup_issuers_in_ranking(
@@ -405,7 +411,12 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
     #  `postRank` is already shorter than `postScoreMetric_df` after the dedup, so a shorter
     #  ranked frame is the established shape here and no consumer infers length from it.
     imputed_dropped = []
-    if _imp_excluded:
+    if _imp_excluded and _by_category:
+        #  AggScore is information only on these lists, so blanks in ITS metrics remove nobody; the
+        #  category rule has its own test for too little data.
+        print('IMPUTATION LADDER [%s]: %s would be removed for blanks in the AggScore metrics; kept, because '
+              'AggScore does not order this list.' % (pool_label, ', '.join(sorted(_imp_excluded))), flush=True)
+    elif _imp_excluded:
         _mask = postRank['source'].isin(_imp_excluded)
         imputed_dropped = sorted(postRank.loc[_mask, 'source'])
         postRank = postRank[~_mask].reset_index(drop=True)
@@ -460,7 +471,7 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
     #  the property is least tested, since every published figure for it is the n=100 general
     #  pool.  EMITS ONLY, and guarded.
     _safe_diagnose(single_column_reach_check, postRank, weight_series,
-                   (pool_label or 'general'), agg_sets_order=(_list_order is None))
+                   (pool_label or 'general'), agg_sets_order=(_list_order is None and not _by_category))
 
     #  METRIC BASIS PER KEY -- each frame also declares it on itself (metric_basis_of):
     #    postScoreMetric_raw            BASIS_RAW       the metric in its own units
@@ -505,6 +516,9 @@ def postBoScoreRanking(bmtop, bstop, cdxtop, baseurl, api_key, period='quarter',
     if _list_order is not None:
         #  Only when AggScore did not set the order, so an OLD_FILTER3 result is unchanged.
         rankdic['list_order'] = _list_order
+    if category_order is not None:
+        #  The whole ranked pool and who was not ranked; only when the category order was asked for.
+        rankdic['category_order'] = category_order
 
     return rankdic
 
@@ -752,7 +766,7 @@ def _fetch_ticker_dcf(ticker, baseurl, api_key, dcf_bulk_dict):
 
 def _compute_ticker_metrics(ticker, tempcdx, dcf, bstop, nq, tempcntr,
                             postBmRankingDict, postNewRankingDict, postScoreMetric_df,
-                            rpy=rp.DEFAULT_ROWS_PER_YEAR, nan_reasons=None):
+                            rpy=rp.DEFAULT_ROWS_PER_YEAR, nan_reasons=None, pool=None):
     """Compute every Stage-2 metric for one ticker and write it into
     postScoreMetric_df.  All formulas come from the shared stage2_metrics module
     (kept in lockstep with the offline reproduction); this function only decides
@@ -762,13 +776,17 @@ def _compute_ticker_metrics(ticker, tempcdx, dcf, bstop, nq, tempcntr,
     reporting_period): it is threaded into every windowed or YoY metric so a
     semi-annual filer's windows span the same CALENDAR time as a quarterly peer's.
     rpy=4 is bit-identical to the previous behaviour.
+
+    `pool`: the list being ranked; a few metrics have another window there
+    (stage2_metrics.NEWEST_ONLY).
     """
     def setv(col, val):
         postScoreMetric_df.loc[postScoreMetric_df['source'] == ticker, col] = val
 
     # ---- postBmRankingDict metrics ----
     for key1 in postBmRankingDict.keys():
-        setv(key1, sm.postbm_metric(key1, postBmRankingDict[key1]['eqMet'], tempcdx, nq,
+        setv(key1, sm.postbm_metric(key1, postBmRankingDict[key1]['eqMet'], tempcdx,
+                                    sm.scoring_window(key1, pool, nq),
                                     rpy=rpy))
 
     # ---- postNewRankingDict metrics ----
@@ -798,7 +816,7 @@ def _compute_ticker_metrics(ticker, tempcdx, dcf, bstop, nq, tempcntr,
         nan_reasons[(ticker, 'EPStoEPSmean')] = (_eps_why[0] if _eps_why
                                                  else sm.EPS_MEAN_REASON_COMPUTED)
     setv('marketCapRevQuants', tempcdx.mcapQuants.iloc[0])
-    setv('tbVpRatio', sm.tbv_p_ratio(tempcdx, nq, rpy=rpy))
+    setv('tbVpRatio', sm.tbv_p_ratio(tempcdx, sm.scoring_window('tbVpRatio', pool, nq), rpy=rpy))
     setv('Altman-Z', sm.altman_z(tempcdx, rpy=rpy))
     setv('Piotroski', sm.piotroski(tempcdx, rpy=rpy))
     # The two Piotroski components extracted as standalone metrics (E-2).  They carry
@@ -1035,7 +1053,7 @@ def _diagnose_pre_normalize(postScoreMetric_df):
 def _dedup_issuers_in_ranking(postRank, cdxtop, names, dedup_issuers):
     """Issuer-level de-dup of the EMITTED ranking (CEO standing principle: NO
     duplicate issuers in the deployed top-N).  postRank is in PUBLISHED order (`list_order`
-    for the general list, AggScore for the category side lists), and
+    for the general list, `category_order` for the category side lists), and
     downstream emission (writeBoAggToCSV / createPresentation) takes head(N) off it,
     so collapsing same-issuer lines HERE makes the CEO-reviewed top-20 contain
     DISTINCT issuers.  We keep the HIGHEST-RANKED line per issuer and drop later

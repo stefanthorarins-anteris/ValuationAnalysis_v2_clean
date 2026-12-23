@@ -804,7 +804,7 @@ CURATED3K_ESTIMATED_MEMBERS = sum(CURATED3K_SIZING.values())      # 3,235
 CURATED3K_COHORT_ESTIMATE = {
     'general': 2403,            # 74.2% -- comfortably above 100, so the top-100 cut and
                                 #          the veto's survivor count are real numbers
-    'Mining': 353,              # 10.9%
+    'Mining': 353,              # 10.9%  (the whole sector: miners and Materials)
     'BalanceSheetFin': 250,     #  7.7%  FIN-3
     'FinManager': 95,           #  2.9%  FIN-2
     'REIT': 94,                 #  2.9%

@@ -193,7 +193,7 @@ def assert_allow_list_covers_the_weighted_metrics(min_covered=0.80, exempt=None)
               'not widen the exemption set without one.')
     return {pool: cov for pool, (cov, _m) in coverage.items()}
 
-_ALL_COHORTS = ['general', 'REIT', 'Mining', 'InvestmentVehicle',
+_ALL_COHORTS = ['general', 'REIT', 'Mining', 'Materials', 'InvestmentVehicle',
                 'FinManager', 'BalanceSheetFin', 'EnergyShipping']
 
 # postBmRankingDict keys among the currency-invariant playbook set (grahamNumberToPrice
@@ -206,7 +206,7 @@ _CI_BM_KEYS = ['RoA', 'earnYield', 'bVpRatio', 'revenueGrowth', 'incomeQuality',
 # --------------------------------------------------------------------------- #
 #  Full-membership raw-metric computation (from cdx_df; scales to the universe) #
 # --------------------------------------------------------------------------- #
-def _pool_raw_fast(sources, cdx_df, nq=16):
+def _pool_raw_fast(sources, cdx_df, nq=16, pool=None):
     """Compute the currency-invariant playbook metrics (all of PLAYBOOK_METRICS except
     moatScore, which is merged separately) for `sources`, straight from cdx_df.
 
@@ -216,6 +216,9 @@ def _pool_raw_fast(sources, cdx_df, nq=16):
     groupby('source') instead of that loop's O(n^2) per-row .loc assignment.  This is
     what lets the cohort distributions cover the FULL carved+size-floored membership
     (thousands of names) rather than just the Stage-2-scored subset.
+
+    `pool`: the list these names are on, or {source: list}: a few metrics have another window
+    on one list (stage2_metrics.NEWEST_ONLY).
 
     None of these metrics is pool-relative (each is a per-ticker reduction over the
     name's own history), so a name's value is identical whether computed over the scored
@@ -241,13 +244,15 @@ def _pool_raw_fast(sources, cdx_df, nq=16):
     for src, t in sub.groupby('source', sort=False):
         r = {'source': src}
         _rpy = rp.rows_per_year(freq_map, src)
+        _pool = pool.get(src) if isinstance(pool, dict) else pool
         for k in _CI_BM_KEYS:
-            r[k] = sm.postbm_metric(k, postBm[k]['eqMet'], t, nq, rpy=_rpy)
+            r[k] = sm.postbm_metric(k, postBm[k]['eqMet'], t, sm.scoring_window(k, _pool, nq),
+                                    rpy=_rpy)
         r['freeCashFlowYield'] = sm.free_cash_flow_yield(t.freeCashFlow, t.marketCap,
                                                         nq, rpy=_rpy, tempcdx=t)
         r['freeCashFlowPerShareGrowth'] = sm.free_cash_flow_per_share_growth(
             t.freeCashFlow, t.weightedAverageShsOut, nq, rpy=_rpy, tempcdx=t)
-        r['tbVpRatio'] = sm.tbv_p_ratio(t, nq, rpy=_rpy)
+        r['tbVpRatio'] = sm.tbv_p_ratio(t, sm.scoring_window('tbVpRatio', _pool, nq), rpy=_rpy)
         r['Altman-Z'] = sm.altman_z(t, rpy=_rpy)
         r['Piotroski'] = sm.piotroski(t, rpy=_rpy)
         #  E-2's two extracted Piotroski components.  They carry 0.30 of the FIN-1 vector, so
@@ -286,7 +291,7 @@ def full_membership_pools(membership, cdx_df, moatdf=None, nq=16):
     pools = {}
     for label, sources in membership.items():
         if sources:
-            pools[label] = _pool_raw_fast(sources, cdx_df, nq=nq)
+            pools[label] = _pool_raw_fast(sources, cdx_df, nq=nq, pool=label)
     return _merge_moat(pools, moatdf)
 
 
@@ -680,10 +685,12 @@ METRIC_BASIS = {
     'bVpRatio': ('stock/stock ratio (unitless) -- MEAN over the Stage-2 SCORING WINDOW '
                  '(STAGE2_METRIC_SPEC window basis `scoring`: the run\'s -nrperiods, '
                  'rpy-scaled; 16 rows on a quarterly filer at the default). NOT a '
-                 'point-in-time reading, and NOT the reciprocal of any published P/B'),
+                 'point-in-time reading, and NOT the reciprocal of any published P/B. '
+                 'EXCEPT on the InvestmentVehicle list: the newest report alone'),
     'tbVpRatio': ('stock/stock ratio (unitless) -- MEAN over the Stage-2 SCORING WINDOW '
                   '(as bVpRatio: the run\'s -nrperiods, rpy-scaled; 16 rows on a '
-                  'quarterly filer at the default). NOT a point-in-time reading'),
+                  'quarterly filer at the default). NOT a point-in-time reading, except on '
+                  'the InvestmentVehicle list: the newest report alone'),
     'currentRatio': ('stock/stock ratio (unitless) -- MEAN of the panel\'s own '
                      '`currentRatio` column over the Stage-2 SCORING WINDOW (the run\'s '
                      '-nrperiods, rpy-scaled; 16 rows on a quarterly filer at the '

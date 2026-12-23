@@ -365,7 +365,7 @@ def main():
     iss = pd.Series({g: 0 for g in groups}, dtype=float)
     lab_grp = pd.Series(labels.index.map(keyfn), index=labels.index)
     pop['4_issuers_postdedup'] = lab_grp.value_counts()
-    for lab in ('general', 'REIT', 'Mining', 'InvestmentVehicle', 'FinManager',
+    for lab in ('general', 'REIT', 'Mining', 'Materials', 'InvestmentVehicle', 'FinManager',
                 'BalanceSheetFin', 'EnergyShipping'):
         s = pd.Series(list(memb.get(lab, [])))
         pop['5_%s' % lab] = s.map(keyfn).value_counts() if len(s) else 0

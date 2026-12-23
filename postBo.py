@@ -4,6 +4,7 @@ import createDicts as cdic
 import meanBars as mb
 import nan_policy as npol
 import getData_gen as gdg
+import category_order as cato
 import list_order as lo
 import price_room
 import postBoRank as pbr
@@ -576,7 +577,7 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
         _floor_claim = ("$25M floor" if diag.get('floor_enforced', True)
                         else "$25M floor NOT ENFORCED (currency pending)")
         print(f"CARVE-OUT: general pool = {gp_count} names after cohorts + {_floor_claim} "
-              f"(REIT={diag['n_REIT']}, Mining={diag['n_Mining']}, "
+              f"(REIT={diag['n_REIT']}, Mining={diag['n_Mining']}, Materials={diag.get('n_Materials', 0)}, "
               f"FIN1_Vehicle={diag['n_InvestmentVehicle']}, "
               f"FIN2_Manager={diag.get('n_FinManager', 0)}, "
               f"FIN3_BalanceSheet={diag.get('n_BalanceSheetFin', 0)}, "
@@ -974,9 +975,12 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
     # warning) without touching the others or the already-built main output.
     carveout_sidelists = {}
     if carve is not None:
+        _industry = co._load_industry_map() if cato.on() else None
         for label, cohort_scores in carve['cohorts'].items():
             try:
-                head = cohort_scores.head(25)
+                #  THE LIST'S OWN RULE ranks its whole pool and picks the 25 (`category_order`,
+                #  Stefán 2026-12-23); switched off, the first 25 on stage 1, as before.
+                head, _cat = cato.choose(cdx_df, cohort_scores, label, _industry)
                 if head.empty:
                     carveout_sidelists[label] = None
                     continue
@@ -1010,7 +1014,8 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
                                                                    dmdic['period'], n, as_of=as_of,
                                                                    weight_override=wov,
                                                                    pool_label=label,
-                                                                   penalty_book=penalty_book)
+                                                                   penalty_book=penalty_book,
+                                                                   category_order=_cat)
             except Exception as e:
                 print(f"CARVE-OUT side-list '{label}' FAILED ({type(e).__name__}: {e}); "
                       f"skipping this side-list (main output unaffected).", flush=True)
@@ -1383,7 +1388,9 @@ def writeResWrapper(resdic):
     if lo.agg_is_information(fb_df) and 'source' in getattr(flag_df, 'columns', ()):
         _ff_out = flag_df.assign(order_basis=np.where(
             flag_df['source'].isin(set(fb_df['source'])), lo.basis_text(fb_df),
-            'AggScore sets the order'))
+            flag_df['source'].map({s: cato.basis_text(sd['postRank']) for sd in (
+                resdic.get('carveout_sidelists') or {}).values() if sd for s in sd['postRank']['source']}
+                ).fillna('AggScore sets the order')))
     ff.writeForensicFlagsCSV(_ff_out, fname_forensic)
     print(f'Forensic-flag table written to: {fname_forensic}')
 
@@ -1462,9 +1469,12 @@ def writeResWrapper(resdic):
             if not sdic or 'postRank' not in sdic:
                 continue
             sl_df = sdic['postRank'].head(ntopagg).copy()
-            keep = [c for c in ['source', 'AggScore', pbr.ROR_COLUMN] if c in sl_df.columns]
+            keep = [c for c in ['source', *cato.columns(sl_df), 'AggScore', pbr.ROR_COLUMN] if c in sl_df.columns]
             fname_sidelist = f'SideList_{label}_Top{ntopagg}-{fidag}_{datasource}_{tickerfilter}.csv'
             sl_out = sl_df[keep]
+            if cato.columns(sl_df):
+                sl_out = sl_out.assign(order_basis=cato.basis_text(sl_df), in_plain_words=[
+                    '. '.join('%s: %s' % kv for kv in cato.in_words(r).items()) for _i, r in sl_df.iterrows()])
             #  THE FORENSIC READING TRAVELS WITH THE SIDE-LIST (Q-66).  These five CSVs are the
             #  only artifact in which a cohort name appears at all outside the deck, and until
             #  now they carried a score and a rank and nothing about whether the forensic layer
@@ -1491,6 +1501,13 @@ def writeResWrapper(resdic):
               f'({type(_e).__name__}: {_e}); {len(_sidelist_plan)} cohort side-list(s) '
               f'were prepared and are DECLARED, so any that then fail to write will be '
               f'reported by the end-of-run deliverable audit.', flush=True)
+    #  EVERY company of every category list: its place and figures, or why it is not ranked.
+    if cato.on():
+        import transfer_utils as _tu_cat
+        _cat_csv = cato.write_csv({lab: (sd or {}).get('category_order') for lab, sd in (
+            resdic.get('carveout_sidelists') or {}).items()}, fidag, _tu_cat.EVIDENCE_DIR)
+        if _cat_csv:
+            print(f'Category ranking, whole pools, written to: {_cat_csv}', flush=True)
     for _sl_fname, _sl_out in _sidelist_plan:
         try:
             _sl_out.to_csv(_sl_fname, index=False)
@@ -1729,6 +1746,11 @@ def writeResWrapper(resdic):
         #  WHICH SCORE ORDERED THE GENERAL LIST; no key = AggScore, as in every older run.
         if resdic.get('list_order'):
             _prov['list_order'] = resdic['list_order']
+        _cat_prov = {lab: cato.basis_text(sd['postRank'])
+                     for lab, sd in (resdic.get('carveout_sidelists') or {}).items()
+                     if sd and sd.get('category_order') is not None}
+        if _cat_prov:
+            _prov['category_order'] = _cat_prov
         if not _prov.get('universe_fingerprint'):
             _prov['universe_fingerprint'] = 'unknown-not-stamped'
             _prov['warning'] = ('this run carried no universe stamp; its membership is '

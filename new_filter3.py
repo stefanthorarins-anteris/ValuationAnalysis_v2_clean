@@ -265,36 +265,38 @@ def _cash_note(cash, returned, net_income, n_years):
     return ', and '.join(why)
 
 
-def _blank_check(got, n):
+def _blank_check(got, n, cells=CELLS, years=MAX_YEARS, words=CELL_WORDS, whole=WHOLE_YEAR):
     """RAISES when a needed column has no value in the last year for `BLANK_STOP` of the `n`
     companies or more; otherwise a sentence naming the columns that are blank for `BLANK_WARN` or
     more, '' if none.  A `WHOLE_YEAR` column has no value when any period of the year is blank.
-    `got`: {source: ({cell: newest-first array}, rows per year)}."""
+    `got`: {source: ({cell: newest-first array}, rows per year)}.  The other arguments are for
+    `category_order`, whose lists read other columns and years."""
     dead, high = [], []
-    for c in CELLS:
-        full = np.all if c in WHOLE_YEAR else np.any
+    for c in cells:
+        full = np.all if c in whole else np.any
         have = sum(bool(full(np.isfinite(v[c][:rpy]))) for v, rpy in got.values())
-        cells = [np.isfinite(v[c][:MAX_YEARS * rpy]) for v, rpy in got.values()]
-        n_cells = sum(map(len, cells))
+        seen = [np.isfinite(v[c][:years * rpy]) for v, rpy in got.values()]
+        n_cells = sum(map(len, seen))
         #  (a - b) / n, not 1 - b / n: 1 - 8 / 10 is a hair under 0.20 and would miss the limit.
         last = (n - have) / n if n else 0.0
-        older = (n_cells - sum(x.sum() for x in cells)) / n_cells if n_cells else 0.0
+        older = (n_cells - sum(x.sum() for x in seen)) / n_cells if n_cells else 0.0
         if last >= BLANK_STOP and c not in OPTIONAL:
-            dead.append('%s (%.0f%%)' % (CELL_WORDS[c], 100 * last))
+            dead.append('%s (%.0f%%)' % (words[c], 100 * last))
         elif max(last, older) >= BLANK_WARN:
             high.append('%s missing for %.0f%% of companies in the last year and in %.0f%% of '
-                        'five-year figures' % (CELL_WORDS[c], 100 * last, 100 * older))
+                        '%s-year figures' % (words[c], 100 * last, 100 * older,
+                                              {3: 'three', 5: 'five', 10: 'ten'}[years]))
     if dead:
         raise NewFilter3Error('too many companies in the reference set have no value in the last '
                               'year for: %s' % ', '.join(dead))
     return '; '.join(high)
 
 
-def measures(cdx_df, sources, check_blanks=False):
-    """One row per name of `sources` (index = source) with the raw figures.  RAISES when a needed
-    column is absent.  A name with no rows comes back all missing.  `check_blanks` applies
-    `_blank_check` to these companies as one set."""
-    absent = [c for c in ['source', 'date'] + CELLS
+def company_rows(cdx_df, sources, cells, info=()):
+    """{source: ({cell: newest-first array}, period-end months, rows per year, the rows'
+    `vendor_repairs` notes or None, their reporting currency or None)}.  RAISES when a column of `cells` is absent; one of `info` or
+    `OPTIONAL` comes back blank."""
+    absent = [c for c in ['source', 'date'] + list(cells)
               if c not in cdx_df.columns and c not in OPTIONAL]
     if absent:
         raise NewFilter3Error('the statement panel has no column %s' % ', '.join(absent))
@@ -308,14 +310,24 @@ def measures(cdx_df, sources, check_blanks=False):
     freq = rp.frequency_by_source(c)
     c['_end'] = rp.period_end_month(c['periodEndDate'] if 'periodEndDate' in c.columns
                                     else [None] * len(c), c['date']).to_numpy()
-    for k in CELLS + INFO_CELLS:
+    names = list(cells) + list(info)
+    for k in names:
         c[k] = (pd.to_numeric(c[k], errors='coerce').astype('float64') if k in c.columns
                 else np.nan)
+    return {s: ({k: g[k].to_numpy() for k in names}, g['_end'].tolist(),
+                int(rp.rows_per_year(freq, s)),
+                g[vr.COLUMN].tolist() if vr.COLUMN in g.columns else None,
+                g['reportedCurrency'].tolist() if 'reportedCurrency' in g.columns else None)
+            for s, g in c.groupby('source', sort=False)}
+
+
+def measures(cdx_df, sources, check_blanks=False):
+    """One row per name of `sources` (index = source) with the raw figures.  RAISES when a needed
+    column is absent.  A name with no rows comes back all missing.  `check_blanks` applies
+    `_blank_check` to these companies as one set."""
     got, cells = {}, {}
-    for s, g in c.groupby('source', sort=False):
-        v, rpy = {k: g[k].to_numpy() for k in CELLS + INFO_CELLS}, int(rp.rows_per_year(freq, s))
-        notes = g[vr.COLUMN].tolist() if vr.COLUMN in g.columns else None
-        got[s], cells[s] = _one(v, g['_end'].tolist(), rpy, notes), (v, rpy)
+    for s, (v, ends, rpy, notes, _currency) in company_rows(cdx_df, sources, CELLS, INFO_CELLS).items():
+        got[s], cells[s] = _one(v, ends, rpy, notes), (v, rpy)
     out = pd.DataFrame([got.get(s, BLANK) for s in sources], index=list(sources))
     if check_blanks:
         out[DATA_WARNING] = _blank_check(cells, len(out))

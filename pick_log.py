@@ -104,10 +104,12 @@ PICK_LOG_COLUMNS = ['as_of', 'logged_at', 'filter_commit',
 
 # Cohort carve-label (from carveOut) -> pick-log `list` tag. Referencing the carveOut
 # constants keeps this in lock-step if a label is ever renamed there. Iteration order here
-# is the log's cohort order: REIT, MINING, FIN1, FIN2, FIN3, ENERGYSHIP.
+# is the log's cohort order: REIT, MINING, MATERIALS, FIN1, FIN2, FIN3, ENERGYSHIP.  Before 2026-12-23
+# MINING held the materials companies too.
 _COHORT_LABEL_MAP = [
     ('REIT', 'REIT'),
     ('Mining', 'MINING'),
+    (_co.MATERIALS, 'MATERIALS'),
     (_co.FIN1_VEHICLE, 'FIN1'),
     (_co.FIN2_MANAGER, 'FIN2'),
     (_co.FIN3_BALSHEET, 'FIN3'),
@@ -457,8 +459,8 @@ def entry_valuations(resdic):
 def _rows_from_frame(frame, list_tag, depth, names, vals=None):
     """Emit (rank, ticker, company, aggscore, entry_*) partial rows from a postRank-style
     frame, rank 1-based within the frame's existing PUBLISHED order, head(depth).  That order is
-    set by `list_order.GENERAL_ORDER` for GENERAL since 2026-12-22 and by AggScore for the side
-    lists, so `aggscore` need not fall as `rank` rises.  The log has no column for the rule;
+    set by `list_order.GENERAL_ORDER` for GENERAL since 2026-12-22 and by `category_order` for
+    the side lists, so `aggscore` need not fall as `rank` rises.  The log has no column for the rule;
     `run_pick_log_stage` prints a warning when the list is a fallback."""
     rows = []
     if frame is None or 'source' not in getattr(frame, 'columns', []):
@@ -516,7 +518,7 @@ def build_pick_log_rows(resdic, as_of=None, logged_at=None, filter_commit=None):
         _warn_empty_general(gen_frame)
     partial += gen_rows
 
-    # Six cohort side-lists, in fixed REIT/MINING/FIN1/FIN2/FIN3/ENERGYSHIP order.
+    # The cohort side-lists, in fixed REIT/MINING/MATERIALS/FIN1/FIN2/FIN3/ENERGYSHIP order.
     sidelists = resdic.get('carveout_sidelists') or {}
     for carve_label, list_tag in _COHORT_LABEL_MAP:
         sdic = sidelists.get(carve_label)
@@ -750,6 +752,12 @@ def run_pick_log_stage(resdic, as_of=None, path=PICK_LOG_PATH):
             print('!!! [PICK-LOG] WARNING: the GENERAL ranks written now are in STAGE-1 order, a '
                   'FALLBACK, because the new filter 3 score could not be computed (%s). The log '
                   'itself does not record this. !!!' % why, flush=True)
+        import category_order as cato
+        for lab, sd in (resdic.get('carveout_sidelists') or {}).items():
+            why = cato.fallback_reason((sd or {}).get('postRank'))
+            if why:
+                print('!!! [PICK-LOG] WARNING: the %s ranks written now are in AggScore order, a FALLBACK '
+                      '(%s). The log itself does not record this. !!!' % (lab, why), flush=True)
         n = write_pick_log(resdic, as_of=as_of, path=path)
         print(f"[PICK-LOG] appended {n} rows to {path} "
               f"(as_of={_resolve_as_of(as_of)}); append-only, no prior row touched.",

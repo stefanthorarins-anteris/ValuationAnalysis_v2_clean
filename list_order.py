@@ -19,7 +19,7 @@ the AggScore, band, raw-metrics and forensic CSVs say so with the reason.  THE P
 new column would quarantine it, so a warning is printed when it is written.  IF A STAGE-1 SCORE IS MISSING there
 is no order to fall back to and the run STOPS (`ListOrderError`).
 
-THE CATEGORY SIDE LISTS ARE NOT TOUCHED: they are ordered by AggScore whatever the setting.
+THE CATEGORY LISTS ARE NOT TOUCHED: `category_order` has their rules and their own switch.
 
 A FRAME SAYS WHICH ORDER IT IS IN, by its columns (`order_of`).  Consumers ask the frame, never the
 setting, so a saved run is described by what that run did and not by what the code says today.
@@ -73,7 +73,7 @@ def setting(value=None):
 
 def order_for(pool_label):
     """The setting that applies to this pool.  No label means general, as in the rest of
-    `postBoRank`; every other pool is a category side list and keeps AggScore order."""
+    `postBoRank`; every other pool is a category list, which `category_order` orders (AggScore when that is off)."""
     return setting() if (pool_label or GENERAL_POOL) == GENERAL_POOL else OLD_FILTER3
 
 

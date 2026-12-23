@@ -282,7 +282,7 @@ def carve_general_universe(pit_universe, merged_cdx, tickers_df, log,
     _cov = d.get("sector_coverage")
     _oos = d.get("n_coverage_out_of_scope", 0)
     log(f"    carve: {d['n_universe']} -> general={d['n_general']} "
-        f"(REIT={d['n_REIT']} Mining={d['n_Mining']} "
+        f"(REIT={d['n_REIT']} Mining={d['n_Mining']} Materials={d.get('n_Materials',0)} "
         f"FIN1={d['n_InvestmentVehicle']} FIN2={d.get('n_FinManager',0)} "
         f"FIN3={d.get('n_BalanceSheetFin',0)} EnergyShipping={d.get('n_EnergyShipping',0)} "
         f"below_floor={d['n_below_floor']})")

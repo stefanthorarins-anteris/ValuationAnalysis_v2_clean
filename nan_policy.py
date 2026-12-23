@@ -183,6 +183,12 @@ def refused_stamp(value):
     return str(value)
 
 
+def stamp_with(value, fields):
+    """One stamp cell with the names of `fields` added."""
+    have = {t for t in refused_stamp(value).split(_SANITY_REFUSED_SEP) if t}
+    return _SANITY_REFUSED_SEP.join(sorted(have | set(fields)))
+
+
 def refused_fields_mask(df, field, column=SANITY_REFUSED_COLUMN):
     """Boolean Series: True where `field` was DELIBERATELY REFUSED by §5 on that row.
 

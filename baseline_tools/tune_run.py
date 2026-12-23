@@ -405,6 +405,8 @@ class CohortPartition:
 
     def members(self, as_of, cohort):
         lab = self.labels(as_of)
+        import carveOut as co
+        lab = lab.replace(co.SAME_RULES_AS)      # Materials is scored on the Mining vector
         return sorted(lab[lab == cohort].index.tolist())
 
 
@@ -484,7 +486,8 @@ def format_report(results):
 
 
 WEIGHTS_NOTE = ("NOTE: this tunes AggScore (old filter 3). AggScore orders the live general list only "
-                "when list_order.GENERAL_ORDER is 'old_filter3'; it always orders the category lists.")
+                "when list_order.GENERAL_ORDER is 'old_filter3'; the category lists only when "
+                "category_order.CATEGORY_ORDER is 'aggscore'.")
 
 
 def main():

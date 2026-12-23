@@ -290,6 +290,18 @@ def windowed_metric_keys(spec=None):
                  if w in _WINDOWED_BASES and f != FREQ_NOT_A_TIME_SERIES)
 
 
+#  READ AT THE NEWEST REPORTED PERIOD ONLY, for this list only (Stefán, 2026-12-23).  For an investment
+#  vehicle the question is today's discount to book, and a four-year mean still sees the old one
+#  (Molten Ventures: price to book 0.81 at the last report, 0.31-0.63 before).  Both figures are the
+#  report's own, price included: the price at that period's end, NEVER the price of the run day.
+NEWEST_ONLY = {'InvestmentVehicle': ('bVpRatio', 'tbVpRatio')}
+
+
+def scoring_window(key, pool, nq):
+    """The scoring window of `key` on the list `pool`: `nq` quarters, or 1 = the newest report."""
+    return 1 if key in NEWEST_ONLY.get(pool, ()) else nq
+
+
 def structural_lag(key, rpy):
     """Rows at the OLD end of `key`'s series that CANNOT be computable, by arithmetic.
 

@@ -279,7 +279,8 @@ ENABLED = True
 #  `InvestmentVehicle` is the ONE pool still out of scope -- see `NOT_APPLICABLE_REASONS`.
 #  `EnergyShipping` (owner, 2026-12-20) is IN, on the GENERAL flag set: its members were general-
 #  pool names until that ruling, so they are vetoed exactly as they were before it moved them.
-VETO_POOLS = ('general', 'REIT', 'Mining', 'FinManager', 'BalanceSheetFin', 'EnergyShipping')
+#  `Materials` (Stefán, 2026-12-23) is the other half of the former Mining pool, on the same flags.
+VETO_POOLS = ('general', 'REIT', 'Mining', 'Materials', 'FinManager', 'BalanceSheetFin', 'EnergyShipping')
 
 #  --- THE THREE PARAMETERS, EACH A STATED DECISION --------------------------------------
 #  Rows of the newest-first per-source window a flag is evaluated over.  8 is Stage-1's own
@@ -511,6 +512,7 @@ POOL_FLAGS = {
         'returnOnAssets': lambda s: s > 0,
     },
 }
+POOL_FLAGS['Materials'] = POOL_FLAGS['Mining']      # the same object, so the two cannot drift
 
 #  --- WHAT A REFUSED ROW MEANS, PER FIELD (register C-15, CEO 2026-08-06) ---------------
 #  The evidence floor above needs to know, for each flag, whether a REFUSED row (NaN in the
