@@ -53,6 +53,7 @@ import scoringWeights as sw
 import stage2_metrics as sm
 import flag_filter
 import list_order
+import consolidated_pairs
 import pick_review
 import price_room
 import new_filter3 as nf3
@@ -186,6 +187,44 @@ SECTION_G_METRICS = [
 # ============================================================================
 # UTILITY FUNCTIONS
 # ============================================================================
+#  WHAT THE COMPANY DOES (Stefán, 2026-12-23): the start of the vendor's profile text, at the top
+#  of each company's page.
+_NO_SENTENCE_END = re.compile(r'(?:\b(?:[A-Z]|Inc|Co|Corp|Ltd|Bros|St|No|Mr|Dr|vs|approx|Cie|Wilh)|\.[A-Za-z])$')
+
+
+def short_description(text, most=380):
+    """The first sentences of `text`, at least one, up to about `most` characters; a text without a
+    full stop that we know is cut."""
+    text, at = ' '.join(str(text).split()), 0
+    if len(text) > 1500:
+        text = text[:1500].rstrip() + '\u2026'
+    for m in re.finditer(r'[.!?](?= [A-Z0-9"(]|$)', text):
+        if _NO_SENTENCE_END.search(text[:m.start()]):
+            continue
+        if at and m.end() > most:
+            break
+        at = m.end()
+        if at > most:
+            break
+    text = text[:at] if at else text
+    return text if len(text) <= 760 else text[:760].rstrip() + '\u2026'
+
+
+def what_it_does_html(entry):
+    """`entry`: this company in the run's description file ({'description', 'companyName', maybe 'by'})."""
+    text = entry.get('description') if isinstance(entry, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return ''
+    #  half a character in the vendor's text would break the whole deck when it is saved
+    clean = lambda v: ' '.join(str(v).encode('utf-8', 'replace').decode('utf-8').split())
+    text, name = clean(text)[:10000], entry.get('companyName')
+    short = short_description(text)
+    more = ('<details><summary>Full description</summary>%s</details>' % escape(text)) if len(text) > len(short) else ''
+    return '<div class="what-it-does"><strong>%s</strong> %s <span class="pctile">(%s)</span>%s</div>' % (
+        escape(clean(name)) + ':' if isinstance(name, str) and name.strip() else 'What it does:', escape(short),
+        escape(clean(entry.get('by') or 'text: FMP profile')), more)
+
+
 def find_latest_pickle(run_dir, pattern):
     """Find the latest pickle matching the glob pattern in run_dir."""
     files = glob.glob(os.path.join(run_dir, pattern))
@@ -596,9 +635,11 @@ def vendor_repairs_note(report, ticker):
         return ''
     where = (' All repairs are in VendorRepairs_&lt;date&gt;.csv.' if report.get('csv')
              else ' The VendorRepairs CSV could not be written this run.')
-    return (f'<div class="meta-row"><span class="flag AMBER" title="Vendor figures that the '
-            f'company\'s own other figures prove wrong. The repaired figure is used everywhere: '
-            f'scores, filters and this page. The Check figures lines describe the vendor\'s '
+    return (f'<div class="meta-row"><span class="flag AMBER" title="Lines that start '
+            f'with &quot;Repaired&quot;: vendor figures that the company\'s own other '
+            f'figures prove wrong. The repaired figure is used everywhere: '
+            f'scores, filters and this page. Lines that start with &quot;Not repaired&quot; are '
+            f'warnings: those figures were not changed. The Check figures lines describe the vendor\'s '
             f'figures before the repair.{where}">Vendor figures</span>'
             + ''.join('<div>%s</div>' % escape(str(x)) for x in lines) + '</div>')
 
@@ -2327,6 +2368,9 @@ def load_run_data(run_dir, valuation_repo, run_date=None):
         'suspicious_figures': suspicious_report,
         'vendor_repairs': boresults_dic.get('vendor_repairs'),
         'pick_reviews': pick_review.load(run_dir),
+        #  The newest in the run folder; what a company does may be a few days older than the run.
+        'descriptions': consolidated_pairs._newest_description_pickle(
+            max(glob.glob(os.path.join(str(run_dir), consolidated_pairs.DESCRIPTION_PICKLE_GLOB)), default='')),
         'price_room': price_room.load(run_dir, run_date),
         #  Inputs to the off-CSV fallback (reviewer H-1); each may be empty/None.
         'fill_by_name': fill_by_name,
@@ -4180,7 +4224,9 @@ class PresentationBuilder:
             </div>
         """
 
-        html += pick_review.page_html((self.data.get('pick_reviews') or ({}, []))[0].get(ticker))
+        html += what_it_does_html((self.data.get('descriptions') or {}).get(ticker))
+        html += pick_review.page_html((self.data.get('pick_reviews') or ({}, [], None))[0].get(ticker),
+                                      place=getattr(self, '_review_places', {}).get(ticker))
         html += price_room.page_html(self.data.get('price_room'), ticker)
         html += self.section_a_identity(ticker, rank)
         html += self.section_b_flags(ticker)
@@ -4254,6 +4300,8 @@ class PresentationBuilder:
         general_top20 = (list(band_names.get('General') or [])[:20] if banded
                          else postrank_df.head(20)['source'].tolist())
 
+        reviews = self.data.get('pick_reviews') or ({}, [], None)
+        self._review_places = pick_review.places(reviews[2], reviews[0], general_top20)[0]
         # rpy_basis_banner() is '' in the healthy case; it renders a loud page-level warning
         # if the filing-frequency map degraded (domain N9 -- never a silent basis regression).
         content = ("""<div class="content">""" + rpy_basis_banner()
@@ -4269,7 +4317,7 @@ class PresentationBuilder:
                    + list_order_banner(postrank_df)
                    + vendor_repairs_banner(self.data.get('vendor_repairs'))
                    + suspicious_figures_banner(self.data.get('suspicious_figures'))
-                   + pick_review.table_html(*(self.data.get('pick_reviews') or ({}, [])), general_top20)
+                   + pick_review.table_html(*reviews, general_top20)
                    + price_room.table_html(self.data.get('price_room'), [('General top 20', general_top20)]
                                            + [(self._BAND_TITLES.get(b, b), t) for b, t in band_names.items()
                                               if b != 'General'] + list(cohort_names.items()))

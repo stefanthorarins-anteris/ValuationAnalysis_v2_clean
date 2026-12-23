@@ -40,6 +40,7 @@ import glob
 from pathlib import Path
 import transfer_utils as tu
 import exclusions
+import sec_check
 
 def transfer_outputs_to_drive(transfer_dir, configdic, verbose=True):
     """
@@ -1333,9 +1334,13 @@ def main():
             if configdic['period'] == 'quarter':
                 gdf.add_yearly_statements(datandmetricdic, metric_fname if saveBoMetricbool else None,
                                           configdic, fresh=True)
+                # US companies' yearly figures against their SEC filings: flags only (sec_check).
+                sec_check.add(datandmetricdic, metric_fname if saveBoMetricbool else None, fresh=True)
                 if saveBoMetricbool:
                     tu.copy_artifacts_to_transfer_dir(
-                        configdic.get('transfer_dir'), [metric_fname], verbose=True)
+                        configdic.get('transfer_dir'),
+                        [f for f in (metric_fname, sec_check.path_of(metric_fname)) if os.path.exists(f)],
+                        verbose=True)
         else:
             loadmetricdic = {'loadBoMetric': loadBoMetricbool, 'loadBoMetricfname': configdic['loadBoMetricfname']}
             datandmetricdic = utils.loadWrapper('metric', loadmetricdic)
@@ -1343,6 +1348,7 @@ def main():
             # because a finished fetch is written back into the panel file, which must stay raw.
             gdf.add_yearly_statements(datandmetricdic, configdic['loadBoMetricfname'], configdic,
                                       fetch=bool(configdic.get('yearly_resume')))
+            sec_check.add(datandmetricdic, configdic['loadBoMetricfname'], ask=bool(configdic.get('yearly_resume')))
             # BASIS CHECK ON THE LOAD PATH (review S10, 2026-07-26).  -loadbometric on a
             # pre-2026-07-19 pickle silently mixes bases: its `price` is the old
             # quarterly-PE derivation (~1/4 of the real price) and its `grahamNumber` is

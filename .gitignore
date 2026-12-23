@@ -8,6 +8,8 @@ baseline_tools/price_data/
 
 # The yearly answers collected beside a saved panel (getData_fmp.yearly_path)
 *_yearly.jsonl
+# The SEC answers beside a saved panel (sec_check.path_of)
+*_sec.json
 
 # ---- Generated output / results ----
 output/

@@ -39,7 +39,8 @@ RULES (thresholds beside the code; measured in reports/vendor-errors-2026-12-23/
                  two quarters is assumed.  Else `_missing_payment`.
   payment_repeat dividends, buybacks: a quarter that repeats the sum of the quarters before it,
                  where at least 3 earlier years all show no payment in that quarter -> 0.
-FLAG ONLY: a halved newest half-year (no later season to prove it), halved cash flow with a full
+FLAG ONLY: US yearly figures that the company's own SEC filing contradicts (`sec_check`, live runs only);
+a halved newest half-year (no later season to prove it), halved cash flow with a full
 income statement, pay in shares reported as zero, shares against the vendor's own profile
 (`carveOut.profile_map_for_run`), and every candidate of the rules above that failed a condition.
 
@@ -77,6 +78,9 @@ YEARLY_KEY = 'yearly_statements'    # the run's yearly rows (getData_fmp.fetch_y
 REPAIR_RULES = (YEAR, HALF, SHARES, MIRROR, REPEAT)
 HALF_NEWEST, HALF_CASH, SBC, PROFILE = ('half_row_newest', 'half_cash_flow', 'pay_in_shares',
                                         'profile_shares')
+FILING, FILING_SMALL = 'sec_filing', 'sec_filing_minor'   # flags of `sec_check`; the small ones: CSV only
+FILED = "the company's own filing says"      # in the text of every such flag
+SEC_KEY = 'sec_answers'             # the run's SEC figures (sec_check.fetch)
 YEAR_SMALL = 'year_total_minor'     # CSV only: small, in no score, or the yearly figure is no use
 REPAIR, FLAG = 'REPAIR', 'FLAG'
 PROVEN, ESTIMATE, BY_YEAR = 'proven', 'estimate', 'proven by the year'
@@ -103,7 +107,8 @@ WORDS = {REV: 'revenue', COGS: 'cost of revenue', GP: 'gross profit', OPI: 'oper
          CFO: 'operating cash flow', CAPEX: 'capital spending', FCF: 'free cash flow',
          CFF: 'financing cash flow', DIV: 'dividends', BUY: 'buybacks', ISSUED: 'share issues',
          PAYSH: 'pay in shares'}
-RULE_WORDS = {YEAR: 'yearly figure', HALF: 'half-year row', SHARES: 'share count', MIRROR: 'mirrored payment quarter',
+RULE_WORDS = {YEAR: 'yearly figure', FILING: "the company's own filing", HALF: 'half-year row',
+              SHARES: 'share count', MIRROR: 'mirrored payment quarter',
               REPEAT: 'repeated payment', HALF_NEWEST: 'newest half-year may be half',
               HALF_CASH: 'cash flow may be half', SBC: 'pay in shares missing',
               PROFILE: 'share count against the profile'}
@@ -1373,13 +1378,14 @@ def _lines(records):
                 first['period_end'], WORDS.get(first['field'], first['field']),
                 _amt(first['vendor_value']), _amt(first['value_used']),
                 ' (also %s)' % ', '.join(more) if more else '', first['proof']))
-    flags = records[(records['status'] == FLAG) & (records['rule'] != YEAR_SMALL)]
+    flags = records[(records['status'] == FLAG) & ~records['rule'].isin([YEAR_SMALL, FILING_SMALL])]
     #  the newest years come first; the older ones of the same company are in the CSV
     for source, g in flags.groupby('source', sort=False):
-        year = g['rule'] == YEAR
-        old = year & (g['row'] >= g.loc[year, 'row'].min() + 1) if year.any() else year
+        old = g['rule'].isin([YEAR, FILING]) & (g['row'] > g.groupby('rule')['row'].transform('min'))
         out.setdefault(source, []).extend(
             'Not repaired, check, period to %s: %s.' % (r.period_end, r.proof) for r in g[~old].itertuples())
+    for x in out.values():          # the first line about the company's own filing is never cut off
+        x.sort(key=lambda t, first=next((t for t in x if FILED in t), None): t != first)
     return {s: x[:MAX_LINES] + (['and %d more in the VendorRepairs CSV' % (len(x) - MAX_LINES)]
                                 if len(x) > MAX_LINES else []) for s, x in out.items()}
 
@@ -1468,6 +1474,15 @@ def run(dmdic, as_of=None, run_date=None, csv_path=None, profile_map=None, verbo
         new, records, touched = repair_panel(
             vendor, as_of=as_of, profile_map=_profile_map(dmdic) if profile_map is None else profile_map,
             yearly=dmdic.get(YEARLY_KEY), years=years)
+        filed = ''
+        if dmdic.get(SEC_KEY) and as_of is None and profile_map is None:     # a live run, never a backtest
+            try:
+                import sec_check
+                found, filed = sec_check.records(new, dmdic[SEC_KEY], dmdic.get(YEARLY_KEY))
+                records = pd.concat([records, found], ignore_index=True) if len(records) and len(found) else \
+                    found if len(found) else records
+            except Exception as e:
+                filed = 'SEC CHECK FAILED (%s: %s): no figure was compared.' % (type(e).__name__, e)
         update = {'cdx_df': new}
         bm = dmdic.get('BoMetric_df')
         n_stage1 = 0
@@ -1496,7 +1511,7 @@ def run(dmdic, as_of=None, run_date=None, csv_path=None, profile_map=None, verbo
                    'by_rule': by_rule, 'estimates': guessed, 'scope': (len(cdx), str(as_of)),
                    'flags': flagged, 'stage1_cells': n_stage1, 'note': note,
                    'lines': _lines(records), 'records': records}
-        checked = _year_note(by_market)
+        checked = ' '.join(x for x in (_year_note(by_market), filed) if x)
         summary['csv'] = _write_csv(records, ' '.join((note, checked)).strip(), csv_path, run_date)
     except Exception as e:
         reason = '%s: %s' % (type(e).__name__, e)

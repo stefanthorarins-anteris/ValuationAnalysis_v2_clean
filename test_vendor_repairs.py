@@ -494,8 +494,10 @@ def test_the_deck_the_workbook_and_the_evidence_lists_know_the_repairs(tmp_path,
     import test_display_basis as tdb
     d = _dic(_panel(source='TNK', weightedAverageShsOut={0: 230.}))
     s = vr.run(d, csv_path=str(tmp_path / 'r.csv'), profile_map={})
+    s['lines']['TNK'].append('Not repaired, check: revenue: %s 9k.' % vr.FILED)
     page = gp.vendor_repairs_note(s, 'TNK')
     assert '230 -&gt; 100' in page and 'VendorRepairs' in page
+    assert 'Lines that start with &quot;Not repaired&quot; are warnings: those figures were not changed' in page
     assert gp.vendor_repairs_note(s, 'OTHER') == '' == gp.vendor_repairs_note(None, 'TNK')
     assert 'NOT REPAIRED' in gp.vendor_repairs_banner({'failed': 'x'}) and gp.vendor_repairs_banner(s) == ''
     assert 'VendorRepairs_*.csv' in conftest._EVIDENCE_GLOBS
@@ -507,6 +509,7 @@ def test_the_deck_the_workbook_and_the_evidence_lists_know_the_repairs(tmp_path,
                           1, name, 10, flag_df=None, bands=None, repairs=s)
     text = [str(c.value) for r in openpyxl.load_workbook(name)['TNK'].iter_rows() for c in r]
     assert 'Vendor figures repaired' in text and any(t.startswith('Repaired, period to') for t in text)
+    assert 'Vendor figure to check' in text and any(vr.FILED in t for t in text)
 
 
 def test_postbo_repairs_before_it_reads_the_panel():

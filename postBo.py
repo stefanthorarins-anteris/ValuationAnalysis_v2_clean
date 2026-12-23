@@ -3620,12 +3620,15 @@ def createPresentation(finalBoRank_df, mscore, cscore, baseurl, api_key, topn, f
                 ws.cell(row=frow0 + i, column=fcol).value = label
                 ws.cell(row=frow0 + i, column=fcol + 1).value = ('' if val is None else str(val))
 
-        #  NOTES UNDER EVERYTHING ELSE, one line each: the vendor figures corrected for this name, and the
-        #  price since the filter date.  Below the last used row of these two columns, so nothing written
+        #  NOTES UNDER EVERYTHING ELSE, one line each: the vendor figures corrected for this name, the first
+        #  one its own filing contradicts, and the price since the filter date.  Below the last used row of these two columns, so nothing written
         #  above (warnings, the list of peers, the forensic block) can share a cell with them.
         _rep = [x for x in ((repairs or {}).get('lines') or {}).get(symb, ()) if x.startswith('Repaired')]
         _notes = [('Vendor figures repaired', ('%d repairs, see the deck. ' % len(_rep) if len(_rep) > 1 else '')
                    + _rep[0])] if _rep else []
+        import vendor_repairs as _vr
+        _notes += [('Vendor figure to check', x) for x in ((repairs or {}).get('lines') or {}).get(symb, ())
+                   if _vr.FILED in x][:1]
         _notes += [('Price since the filter date' if _i == 0 else None, _t) for _i, _t in
                    enumerate(x for x in (price_lines or {}).get(symb, ()) if x)]
         _last = max(c.row for col in ws.iter_cols(min_col=psdf_col, max_col=psdf_col + 1) for c in col

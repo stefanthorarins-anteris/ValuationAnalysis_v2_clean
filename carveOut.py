@@ -3096,7 +3096,8 @@ def _load_volavg_profile_map(volavg_pickle=None):
             out[sym] = {'volAvg': v.get('volAvg'), 'asof': v.get('asof'),
                         'price': v.get('price'), 'currency': v.get('currency'),
                         #  mktCap / price = the shares today: `vendor_repairs` and `price_room` compare.
-                        'mktCap': v.get('mktCap'), 'isAdr': v.get('isAdr')}
+                        'mktCap': v.get('mktCap'), 'isAdr': v.get('isAdr'),
+                        'cik': v.get('cik')}                    # `sec_check`
         else:
             out[sym] = {'volAvg': v, 'asof': None, 'price': None, 'currency': None,
                         'mktCap': None}
