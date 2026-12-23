@@ -17,7 +17,8 @@
     pays owners = (|dividends| + |buybacks| - |shares issued|) over the last year / market cap of
                   the newest row.  A missing cash-flow cell counts as 0; a company with ALL of last
                   year's payout cells blank also scores 0 and is named in `nf3_paid_status`.
-                  A quarter that only cancels the other three (`_mend_quarter`) is estimated.
+                  A quarter that only cancels the other three is estimated, by `vendor_repairs`,
+                  or by `_mend_quarter` on a panel that has not been through it.
 
 The measures of part 3, over the same years (up to 5, at least 3 usable), share adjustment and EV:
     moat        = one joint place of two: RETURN HELD, the lowest yearly operating profit / (total
@@ -48,6 +49,7 @@ import numpy as np
 import pandas as pd
 
 import reporting_period as rp
+import vendor_repairs as vr
 
 REFERENCE_N = 800
 MAX_YEARS, MIN_YEARS = 5, 3
@@ -178,10 +180,13 @@ def _mend_quarter(a, rpy):
     return out, rows
 
 
-def _one(v, ends, rpy):
-    """The raw figures of one company.  `v`: {cell: newest-first array}."""
+def _one(v, ends, rpy, repaired=None):
+    """The raw figures of one company.  `v`: {cell: newest-first array}.  `repaired`: the rows'
+    `vendor_repairs` notes; that module has then mended the quarters, so nothing is mended here."""
     v, mended = dict(v), []
-    for c in ONE_WAY:
+    if repaired is not None:
+        mended = [c for c in PAYOUT if any(vr.is_estimate(x, c) for x in repaired[:rpy])]
+    for c in ONE_WAY if repaired is None else ():
         v[c], rows = _mend_quarter(v[c], rpy)
         mended += [c for i in rows if c in PAYOUT and i < rpy]
     n = min(len(v['operatingIncome']) // rpy, MAX_YEARS)
@@ -309,7 +314,8 @@ def measures(cdx_df, sources, check_blanks=False):
     got, cells = {}, {}
     for s, g in c.groupby('source', sort=False):
         v, rpy = {k: g[k].to_numpy() for k in CELLS + INFO_CELLS}, int(rp.rows_per_year(freq, s))
-        got[s], cells[s] = _one(v, g['_end'].tolist(), rpy), (v, rpy)
+        notes = g[vr.COLUMN].tolist() if vr.COLUMN in g.columns else None
+        got[s], cells[s] = _one(v, g['_end'].tolist(), rpy, notes), (v, rpy)
     out = pd.DataFrame([got.get(s, BLANK) for s in sources], index=list(sources))
     if check_blanks:
         out[DATA_WARNING] = _blank_check(cells, len(out))

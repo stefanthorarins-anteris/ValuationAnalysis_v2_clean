@@ -1,0 +1,1023 @@
+"""VENDOR REPAIRS -- corrects figures the company's own other figures prove wrong (Stefan, 2026-12-23).
+
+PRINCIPLE.  REPAIR a figure only where the company's own other figures prove both that it is wrong
+and what the right value is.  FLAG what is only suspicious.  NEVER blank: a missing value scores as
+a fail.  Every repair is listed with the vendor's value, the value used and the proof.  A false
+repair is worse than a missed error, so every condition below fails towards a flag.
+
+WHERE IT RUNS.  First thing in `postBo.postBoWrapper`, so in the home run and in a replay, before
+any score, filter, list or page reads the panel.  It works on a copy and swaps the repaired frames
+into the run's dictionary at the very end.  The saved Bometric panel keeps the vendor's figures.
+`suspicious_figures` is given the frame from BEFORE the repairs: it reports on the vendor.
+
+RULES (thresholds beside the code; measured in reports/vendor-errors-2026-12-23/README.md):
+  half_row       half-yearly filers.  A half-year with half the income statement: revenue 42-58% of
+                 the same season the year before AND the year after, profit lines halved with it, a
+                 next half that fits, and at least one independent witness.  The halved lines are
+                 doubled.  Where the missing half sits in the NEXT row it is taken out there, line
+                 by line: the vendor does not treat every line alike (HEIA.AS carried revenue over
+                 and net income not), so lines must satisfy revenue = cost + gross profit and
+                 profit before tax - tax = net income, or nothing is repaired.
+  share_count    reported shares against net income / EPS, where the company's other rows agree,
+                 the implied count fits the nearest GOOD rows and the reported one does not.  The
+                 vendor's own net income per share tells whether the market cap is price x the
+                 wrong count (it moves too) or right (only the count and the price move).
+  payment_mirror dividends, buybacks, share issues, interest: a quarter that is minus the sum of
+                 the quarters before it in its fiscal year (the vendor's year-to-date figure was
+                 missing).  When the next quarter holds the whole year, the year's own arithmetic
+                 gives both.  Otherwise an ESTIMATE, said so (`_missing_payment`).
+  payment_repeat dividends, buybacks: a quarter that repeats the sum of the quarters before it,
+                 where at least 3 earlier years all show no payment in that quarter -> 0.
+FLAG ONLY: a halved newest half-year (no later season to prove it), halved cash flow with a full
+income statement, pay in shares reported as zero, shares against the vendor's own profile
+(`carveOut.profile_map_for_run`), and every candidate of the rules above that failed a condition.
+
+FIELDS BUILT FROM A REPAIRED FIGURE.  `FORMULAS` holds what each vendor ratio is (checked on the
+panel: median 1.0000).  A ratio is moved by formula(after) / formula(before), so the vendor's own
+convention stays.  `price`, `epsTTM`, `grahamNumber` and Stage-1 come from getData_fmp's own code.
+
+BACKTESTS.  A backtest at a date may use only what was provable then.  Each repaired row carries the
+vendor's figures (`ORIGINAL`); `vendor_panel` puts them back before a saved run is handed to a
+backtest, and `run`, given a repaired panel that has been cut, starts again from them.
+
+SWITCH.  `ENABLED`.  OFF changes nothing.  `run` never raises: a failure is a loud line and the
+panel is left as it was.  The same panel is never repaired twice.
+"""
+import itertools
+import json
+import os
+
+import numpy as np
+import pandas as pd
+
+import reporting_period as rp
+
+ENABLED = True
+COLUMN = 'vendorRepairs'            # per row: 'field:rule; field:rule', '' when untouched
+ORIGINAL = 'vendorOriginal'         # per row: the vendor's figures that were replaced (JSON), or ''
+KEY = 'vendor_repairs'              # the summary in the run's dictionary
+CSV_NAME = 'VendorRepairs_%s.csv'
+YEARS = 5                           # the longest history a score reads
+
+HALF, SHARES, MIRROR, REPEAT = 'half_row', 'share_count', 'payment_mirror', 'payment_repeat'
+REPAIR_RULES = (HALF, SHARES, MIRROR, REPEAT)
+HALF_NEWEST, HALF_CASH, SBC, PROFILE = ('half_row_newest', 'half_cash_flow', 'pay_in_shares',
+                                        'profile_shares')
+REPAIR, FLAG = 'REPAIR', 'FLAG'
+PROVEN, ESTIMATE = 'proven', 'estimate'
+COLUMNS = ['status', 'source', 'period_end', 'date', 'row', 'rule', 'field', 'vendor_value',
+           'value_used', 'kind', 'proof', 'also_moved']
+
+REV, COGS, GP, OPI, EBT, TAX, NI = ('revenue', 'costOfRevenue', 'grossProfit', 'operatingIncome',
+                                    'incomeBeforeTax', 'incomeTaxExpense', 'netIncome')
+EBITDA, INT, DA, SGA, RND = ('ebitda', 'interestExpense', 'depreciationAndAmortization',
+                             'sellingGeneralAndAdministrativeExpenses', 'researchAndDevelopmentExpenses')
+EPS, EPSD, SH, SHD, MC, MCU = ('eps', 'epsdiluted', 'weightedAverageShsOut',
+                               'weightedAverageShsOutDil', 'marketCap', 'marketCap_usd')
+CFO, CAPEX, FCF, CFF = ('netCashProvidedByOperatingActivities', 'capitalExpenditure', 'freeCashFlow',
+                        'netCashUsedProvidedByFinancingActivities')
+DIV, BUY, ISSUED, PAYSH = ('dividendsPaid', 'commonStockRepurchased', 'commonStockIssued',
+                           'stockBasedCompensation')
+EQ, TA, NIPS = 'totalStockholdersEquity', 'totalAssets', 'netIncomePerShare'
+INCOME = (REV, COGS, GP, OPI, EBT, TAX, NI)
+PER_SHARE = (NIPS, 'bookValuePerShare', 'tangibleBookValuePerShare', 'capexPerShare', 'grahamNetNet')
+WORDS = {REV: 'revenue', COGS: 'cost of revenue', GP: 'gross profit', OPI: 'operating profit',
+         EBT: 'profit before tax', TAX: 'tax', NI: 'net income', EBITDA: 'EBITDA', INT: 'interest',
+         DA: 'depreciation', SGA: 'selling and administration', RND: 'research', EPS: 'EPS',
+         EPSD: 'diluted EPS', SH: 'share count', SHD: 'diluted share count', MC: 'market cap',
+         CFO: 'operating cash flow', CAPEX: 'capital spending', FCF: 'free cash flow',
+         CFF: 'financing cash flow', DIV: 'dividends', BUY: 'buybacks', ISSUED: 'share issues',
+         PAYSH: 'pay in shares'}
+RULE_WORDS = {HALF: 'half-year row', SHARES: 'share count', MIRROR: 'mirrored payment quarter',
+              REPEAT: 'repeated payment', HALF_NEWEST: 'newest half-year may be half',
+              HALF_CASH: 'cash flow may be half', SBC: 'pay in shares missing',
+              PROFILE: 'share count against the profile'}
+
+#  vendor ratio -> (fields read, formula).  Checked on the 12-22 panel (reports/.../README.md).
+FORMULAS = {
+    'earningsYield': (NI, MC), 'pbRatio': (MC, EQ), 'pfcfRatio': (MC, FCF),
+    'dividendYield': (DIV, MC), 'payoutRatio': (DIV, NI), 'capitalExpenditureCoverageRatio': (CFO, CAPEX),
+    'daysOfInventoryOutstanding': ('inventory', COGS), 'daysSalesOutstanding': ('netReceivables', REV),
+    'effectiveTaxRate': (TAX, EBT), 'grossProfitMargin': (GP, REV), 'incomeQuality': (CFO, NI),
+    'netProfitMargin': (NI, REV), 'returnOnAssets': (NI, TA), 'returnOnEquity': (NI, EQ),
+    'returnOnCapitalEmployed': (OPI, None), 'returnOnTangibleAssets': (NI, None),
+    'netDebtToEBITDA': (None, EBITDA), NIPS: (NI, None), 'capexPerShare': (CAPEX, None)}
+#  Balance figures behind None never move, so only the leg that can move is named there.
+RAW = tuple(dict.fromkeys(
+    INCOME + (EBITDA, INT, DA, SGA, RND, EPS, EPSD, SH, SHD, MC, MCU, CFO, CAPEX, FCF, CFF, DIV, BUY,
+              ISSUED, PAYSH, EQ, TA, 'inventory', 'netReceivables') + PER_SHARE + tuple(FORMULAS)))
+
+
+# ---------------------------------------------------------------------------------------------
+#  one company
+# ---------------------------------------------------------------------------------------------
+class _Company:
+    """One company's rows, newest first, as arrays; repairs are written here and recorded."""
+
+    def __init__(self, source, g, rpy):
+        self.source, self.rpy, self.n = source, int(rpy), len(g)
+        self.v = {f: pd.to_numeric(g[f], errors='coerce').to_numpy(dtype='float64', copy=True)
+                  for f in RAW if f in g.columns}
+        self.vendor = {f: a.copy() for f, a in self.v.items()}
+        self.period = ([str(p) for p in g['period']] if 'period' in g.columns else [''] * self.n)
+        self.currency = (g['reportedCurrency'].tolist() if 'reportedCurrency' in g.columns
+                         else [None] * self.n)
+        self.date = list(g['date'])
+        pe = (pd.to_datetime(g['periodEndDate'], errors='coerce').fillna(g['_d'])
+              if 'periodEndDate' in g.columns else g['_d'])
+        self.month = np.array([p.year * 12 + p.month if pd.notna(p) else np.nan for p in pe])
+        self.ends = rp.period_end_month(g['periodEndDate'] if 'periodEndDate' in g.columns
+                                        else [None] * self.n, g['date']).tolist()
+        self.records, self.marks, self.per_share_moves = [], {}, set()
+
+    def a(self, f):
+        return self.v[f] if f in self.v else np.full(self.n, np.nan)
+
+    def at(self, f, i):
+        return float(self.v[f][i]) if f in self.v and 0 <= i < self.n else np.nan
+
+    def set(self, i, f, value, rule, proof, estimate=False):
+        if f not in self.v or not np.isfinite(value) or value == self.v[f][i]:
+            return
+        self.records.append({**self._rec(REPAIR, i, rule, f, self.v[f][i], value, proof),
+                             'kind': ESTIMATE if estimate else PROVEN})
+        self.v[f][i] = value
+        self.marks.setdefault(i, []).append('%s:%s%s' % (f, rule, ':estimate' if estimate else ''))
+
+    def flag(self, i, rule, f, why, value=None):
+        self.records.append(self._rec(FLAG, i, rule, f, self.at(f, i) if value is None else value,
+                                      np.nan, why))
+
+    def _rec(self, status, i, rule, f, old, new, proof):
+        return {'status': status, 'source': self.source, 'period_end': self.ends[i],
+                'date': str(self.date[i])[:10], 'row': i, 'rule': rule, 'field': f,
+                'vendor_value': old, 'value_used': new, 'kind': '', 'proof': proof, 'also_moved': ''}
+
+
+def is_estimate(mark, field):
+    """Does a row's `COLUMN` text say that `field` is an estimate?"""
+    return isinstance(mark, str) and '%s:%s:estimate' % (field, MIRROR) in mark.split('; ')
+
+
+def _amt(x):
+    if not np.isfinite(x):
+        return 'n/a'
+    for div, suf in ((1e12, 'tn'), (1e9, 'bn'), (1e6, 'm'), (1e3, 'k')):
+        if abs(x) >= div:
+            return '%.4g%s' % (x / div, suf)
+    return '%.4g' % x
+
+
+def _between(x, lo, hi):
+    return bool(np.isfinite(x) and lo <= x <= hi)
+
+
+def _div(a, b):
+    return a / b if np.isfinite(a) and np.isfinite(b) and b != 0 else np.nan
+
+
+# ---------------------------------------------------------------------------------------------
+#  1. HALF ROW
+# ---------------------------------------------------------------------------------------------
+HALF_LO, HALF_HI = 0.42, 0.58        # of the same season
+SEASONS_ALIKE = (0.74, 1.35)         # the seasons on both sides, against each other
+NEXT_FITS = (0.70, 1.40)             # the next half after the repair, against its own season
+CARRIED, NOT_CARRIED = (0.65, 2.20), 0.35
+CARRY_SIZE = 0.30                    # the missing half must stand out from normal change
+CASH_HALF = (0.44, 0.62)             # (free cash flow - capex) / operating cash flow
+EBITDA_FITS = 0.05                   # the vendor's EBITDA against the sum of its lines
+DA_LOW = 0.60                        # depreciation against the same season
+TAX_GAP = 0.20                       # profit before tax - tax - net income, against the usual gap
+
+
+def _unit(c, i):
+    """The rounding of the company's reported figures (1e6, 1e5, ...), from the rows around `i`."""
+    rows = [j for j in range(max(0, i - 8), min(c.n, i + 9)) if j != i]
+    x = np.concatenate([c.a(f)[rows] for f in INCOME])
+    x = np.abs(x[np.isfinite(x) & (x != 0)])
+    for u in (1e6, 1e5, 1e4, 1e3):
+        if len(x) >= 10 and np.mean(np.abs(x / u - np.round(x / u)) < 1e-6) >= 0.95:
+            return u
+    return None
+
+
+def _is_half_unit(x, u):
+    """x is k + 1/2 of the company's rounding unit: no reported figure can be, a halved one can."""
+    return bool(u and np.isfinite(x) and abs(x / u - np.floor(x / u) - 0.5) < 1e-6)
+
+
+def _carry(c, i, f, hi=CARRIED[1]):
+    """Is the missing half of `f` in the next row?  True / False / None (cannot tell)."""
+    x, nxt, usual = c.at(f, i), c.at(f, i - 1), c.at(f, i + 1)
+    if not np.isfinite(x) or x == 0 or not np.isfinite(nxt):
+        return False
+    if not np.isfinite(usual):
+        return None
+    r = (nxt - usual) / x
+    if r <= NOT_CARRIED or (usual != 0 and abs(x) < CARRY_SIZE * abs(usual)):
+        return False
+    return True if CARRIED[0] <= r <= hi else None
+
+
+def _cash_halved(c, i):
+    """The row's free cash flow was built from HALF its operating cash flow, which the company's
+    other rows never do: the vendor halved the cash-flow row too."""
+    s = np.array([_div(c.at(FCF, j) - c.at(CAPEX, j), c.at(CFO, j)) for j in range(c.n)])
+    oth = np.delete(s, i)[:12]
+    oth = oth[np.isfinite(oth)]
+    return bool(_between(s[i], *CASH_HALF) and len(oth) >= 4 and _between(np.median(oth), .98, 1.02))
+
+
+def _half_plan(c, i):
+    """(None, why not) or ({row: {field: new value}}, proof, doubt about EBITDA or None) for row
+    `i`, whose revenue is about half of the same season on both sides."""
+    ratio = {f: _div(c.at(f, i), (c.at(f, i - 2) + c.at(f, i + 2)) / 2) for f in RAW if f in c.v}
+    side = lambda f: [_div(c.at(f, i), c.at(f, j)) for j in (i - 2, i + 2)]
+    both = lambda f: all(_between(r, HALF_LO, HALF_HI) for r in side(f))
+    if not _between(_div(c.at(REV, i - 2), c.at(REV, i + 2)), *SEASONS_ALIKE):
+        return None, 'the seasons before and after differ too much from each other'
+    unit = _unit(c, i)
+    half_unit = {f for f in RAW if f in c.v and _is_half_unit(c.at(f, i), unit)}
+    profits = [ratio.get(f, np.nan) for f in (OPI, EBT, NI)]
+    halved = sum(_between(r, .35, .65) for r in profits) >= 2 and not any(r >= .8 for r in profits)
+    arithmetic = len(half_unit & set(INCOME)) >= 3 and REV in half_unit
+    if not (halved or arithmetic):
+        return None, 'the profit lines did not halve with revenue, so it may be a real change'
+    #  The minority share of profit after tax: the same in this row as in the company's others.
+    gap = lambda e, t, n: _div(e - t - n, abs(e))
+    others = [gap(c.at(EBT, j), c.at(TAX, j), c.at(NI, j)) for j in range(min(c.n, 12))
+              if j not in (i, i - 1)]
+    others = [g for g in others if np.isfinite(g)]
+    usual_gap = np.median(others) if others else 0.0
+    if not abs(gap(c.at(EBT, i), c.at(TAX, i), c.at(NI, i)) - usual_gap) <= TAX_GAP:
+        return None, 'profit before tax, tax and net income of the row do not fit together'
+
+    #  WHERE IS THE MISSING HALF, line by line
+    carry = {f: _carry(c, i, f) for f in INCOME}
+    if carry[REV] is None:
+        return None, 'cannot tell whether the next half-year holds the missing half'
+    left = lambda f, taken: c.at(f, i - 1) - (c.at(f, i) if taken else 0.0)
+    rev = left(REV, carry[REV])
+    fits = [(k, g) for k, g in itertools.product((False, True), repeat=2)
+            if abs(rev - left(COGS, k) - left(GP, g)) <= .01 * abs(rev)]
+    if not fits:
+        return None, 'revenue, cost and gross profit of the next half-year do not add up'
+    carry[COGS], carry[GP] = min(fits, key=lambda kg: (kg[0] is not carry[COGS]) + (kg[1] is not carry[GP]))
+    #  a line that could be decided keeps its answer; the others take the one that adds up
+    options = [t for t in itertools.product((False, True), repeat=3)
+               if all(carry[f] in (None, x) for f, x in zip((EBT, TAX, NI), t))]
+    miss = lambda t: abs(gap(*(left(f, x) for f, x in zip((EBT, TAX, NI), t))) - usual_gap)
+    options = [t for t in options if miss(t) <= TAX_GAP]
+    if not options:
+        return None, 'profit before tax, tax and net income of the next half-year do not fit together'
+    carry[EBT], carry[TAX], carry[NI] = min(options, key=miss)
+    carry[OPI] = bool(carry[OPI])
+    near = [c.at(REV, j) for j in (i + 1, i - 3) if np.isfinite(c.at(REV, j))]
+    if not _between(_div(rev, np.mean(near)), *NEXT_FITS):
+        return None, 'the next half-year does not fit its own season'
+
+    #  INDEPENDENT WITNESSES
+    cash = _cash_halved(c, i)
+    lines = sum(_between(ratio.get(f, np.nan), .40, .60) for f in INCOME + (EBITDA, INT, DA))
+    eps_full = _between(_div(c.at(EPS, i) * c.at(SH, i), 2 * c.at(NI, i)), .9, 1.1)
+    why = []
+    if carry[REV]:
+        why.append('the next half-year holds the missing half')
+    if len(half_unit & set(INCOME)) >= 2:
+        why.append('%s end in half a rounding unit, which only a halved figure does'
+                   % ', '.join(WORDS[f] for f in INCOME if f in half_unit))
+    if cash:
+        why.append('free cash flow was built from half the operating cash flow')
+    if eps_full:
+        why.append('EPS x shares gives twice the net income')
+    if lines >= 6:
+        why.append('%d of 10 income lines halved together' % lines)
+    if not why:
+        return None, 'no second figure confirms the halving'
+
+    #  THE NEW VALUES
+    now, nxt = {f: 2 * c.at(f, i) for f in INCOME}, {}
+    also = {}
+    one_side = lambda f: (any(_between(r, HALF_LO, HALF_HI) for r in side(f))
+                          and all(_between(r, HALF_LO, HALF_HI) or not np.isfinite(r) for r in side(f)))
+    for f in (SGA, RND):
+        if f in half_unit or one_side(f):
+            also[f] = _carry(c, i, f, 1.5) is True and carry[GP]
+    for f in (DA, INT):
+        if f in half_unit or both(f):
+            also[f] = _carry(c, i, f, 1.5) is True
+    if CAPEX in half_unit or cash:
+        also[CAPEX] = _carry(c, i, CAPEX, 1.5) is True
+    if DIV in half_unit or both(DIV) or (cash and any(_between(r, HALF_LO, .62) for r in side(DIV))):
+        also[DIV] = _carry(c, i, DIV, 1.5) is True
+    for f in (BUY, ISSUED, PAYSH, CFF):
+        if f in half_unit:
+            also[f] = False
+    now.update({f: 2 * c.at(f, i) for f in also})
+    for f, taken in list(carry.items()) + list(also.items()):
+        if taken:
+            nxt[f] = left(f, True)
+    #  EBITDA is a sum: profit before tax + interest + depreciation, or operating profit +
+    #  depreciation, whichever the vendor's own row fits.  It moves by what those lines moved, in
+    #  the next row too, where the vendor's figure held the halves.  So the year keeps its total.
+    odd = None
+    if np.isfinite(c.at(EBITDA, i)):
+        full = lambda j, new: {f: new.get(f, c.at(f, j)) for f in (OPI, EBT, INT, DA)}
+        total = lambda x, legs: sum(np.nan_to_num(x[f]) for f in legs)
+        miss = lambda j, x, legs: abs(c.at(EBITDA, j) - total(x, legs))
+        legs = min(((EBT, INT, DA), (OPI, DA)), key=lambda q: miss(i, full(i, {}), q))
+        now[EBITDA] = c.at(EBITDA, i) + total(full(i, now), legs) - total(full(i, {}), legs)
+        if miss(i - 1, full(i - 1, {}), legs) < miss(i - 1, full(i - 1, nxt), legs):
+            nxt[EBITDA] = (c.at(EBITDA, i - 1) + total(full(i - 1, nxt), legs)
+                           - total(full(i - 1, {}), legs))
+        low = _div(now.get(DA, c.at(DA, i)), (c.at(DA, i - 2) + c.at(DA, i + 2)) / 2)
+        if miss(i, full(i, {}), legs) > EBITDA_FITS * abs(c.at(EBITDA, i)):
+            odd = 'the vendor\'s EBITDA is not the sum of its own lines'
+        elif low < DA_LOW:
+            odd = ('depreciation is only %.0f%% of the same season, so EBITDA is probably still '
+                   'too low' % (100 * low))
+    if np.isfinite(c.at(FCF, i)) and (CAPEX in also):
+        now[FCF] = c.at(CFO, i) + now[CAPEX]
+    if CAPEX in nxt and np.isfinite(c.at(FCF, i - 1)):
+        nxt[FCF] = c.at(CFO, i - 1) + nxt[CAPEX]
+    #  EPS follows net income only where it was halved with it
+    for f, s in ((EPS, SH), (EPSD, SHD)):
+        if _between(_div(c.at(f, i) * c.at(s, i), c.at(NI, i)), .9, 1.1):
+            now[f] = 2 * c.at(f, i)
+        target = _div(nxt.get(NI, c.at(NI, i - 1)), c.at(s, i - 1))
+        e, x = c.at(f, i - 1), c.at(f, i)
+        if f in now and np.isfinite(target) and abs(e - x - target) < abs(e - target):
+            nxt[f] = e - x
+    proof = ('revenue %s is %.0f%% and %.0f%% of the same half-year a year earlier and later, with '
+             'the profit lines halved too; %s' % (_amt(c.at(REV, i)), 100 * side(REV)[1],
+                                                  100 * side(REV)[0], '; '.join(why)))
+    return {i: now, i - 1: nxt}, proof, odd
+
+
+def _half_rows(c):
+    if c.rpy != 2 or REV not in c.v:
+        return
+    year_apart = lambda i, j: (0 <= j < c.n and 11 <= abs(c.month[i] - c.month[j]) <= 13
+                               and c.currency[i] == c.currency[j])
+    for i in range(min(c.n - 1, YEARS * 2) - 1, -1, -1):
+        rev, old, new = c.at(REV, i), c.at(REV, i + 2), c.at(REV, i - 2)
+        if not (rev > 0 and year_apart(i, i + 2) and _between(_div(rev, old), HALF_LO, HALF_HI)):
+            continue
+        if i < 2:
+            c.flag(i, HALF_NEWEST, REV, 'revenue %s is %.0f%% of the same half-year a year earlier; '
+                   'there is no later year yet to prove an error, so it may be real'
+                   % (_amt(rev), 100 * rev / old))
+            continue
+        if not (year_apart(i, i - 2) and _between(_div(rev, new), HALF_LO, HALF_HI)):
+            continue
+        plan, proof, *odd = _half_plan(c, i)
+        if plan is None:
+            c.flag(i, HALF, REV, 'revenue %s is about half of the same half-year on both sides, but '
+                   '%s' % (_amt(rev), proof))
+            continue
+        for f, x in plan[i].items():
+            c.set(i, f, x, HALF, proof if f != EBITDA else proof + '; EBITDA moved by what its lines moved',
+                  estimate=f == EBITDA)
+        for f, x in plan[i - 1].items():
+            c.set(i - 1, f, x, HALF, 'the missing half of the period to %s was added here and is '
+                  'taken out again' % c.ends[i], estimate=f == EBITDA)
+        if odd[0]:
+            c.flag(i, HALF, EBITDA, 'EBITDA was moved with the repaired lines, but ' + odd[0])
+
+
+def _half_cash_flags(c):
+    if c.rpy != 2 or not {FCF, CAPEX, CFO} <= set(c.v):
+        return
+    for i in range(min(c.n, 8)):
+        if i not in c.marks and _cash_halved(c, i):
+            c.flag(i, HALF_CASH, FCF, 'free cash flow %s was built from about half the operating cash '
+                   'flow (%s); capital spending and dividends of the row may be half too'
+                   % (_amt(c.at(FCF, i)), _amt(c.at(CFO, i))))
+
+
+# ---------------------------------------------------------------------------------------------
+#  2. SHARE COUNT
+# ---------------------------------------------------------------------------------------------
+OFF = (0.80, 1.25)                  # reported / implied outside this is a candidate
+OFF_CLOSE = (0.87, 1.15)            # ... or outside this, if the implied count fits within 5%
+AGREES = 0.05                       # a GOOD row: reported and implied within 5%
+MIN_GOOD = 4
+FIT = (0.85, 1.15)                  # against the nearest good rows
+EPS_ROUNDING = 0.03                 # EPS is given to 0.01: at most 3% of rounding
+EPS_ROUNDING_TWIN = 0.05            # ... or 5% beside a repaired row with the same wrong count
+SAME_COUNT = 1.10                   # two reported counts this close are the same count
+NEAR_ROWS = 4                       # a good row further away proves nothing
+PRICE_JUMP = 2.5                    # the kept price against the good rows around it
+PRICE_MARGIN = 0.05                 # the changed price must fit better than the old by this (log)
+REAL_CHANGE = 0.30                  # cash raised or spent that would explain the gap
+
+
+def _share_count(c):
+    """Judge every odd row, then flag instead where the same wrong count would stay in rows that
+    cannot be proven: repairing only some of them would invent a buyback or an issue."""
+    if not {SH, EPS, NI, MC} <= set(c.v):
+        return
+    sh, eps, ni, mc = (c.a(f).copy() for f in (SH, EPS, NI, MC))
+    rows, window = min(c.n, YEARS * c.rpy + NEAR_ROWS), min(c.n, YEARS * c.rpy)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        implied = np.where(sh > 0, ni / eps, np.nan)
+        implied = np.where(implied > 0, implied, np.nan)
+        ratio = sh / implied
+        rounding = .005 / np.abs(eps)
+    good = (np.abs(ratio - 1) <= AGREES) & (rounding <= EPS_ROUNDING)
+    usable = np.isfinite(ratio[:rows]) & (rounding[:rows] <= EPS_ROUNDING)
+    if good[:rows].sum() < MIN_GOOD or good[:rows].sum() < .5 * usable.sum():
+        return
+    near = lambda a, b: _between(_div(a, b), 1 / SAME_COUNT, SAME_COUNT)
+    judged, count, solid, notes = {}, sh.copy(), good.copy(), {}    # solid: good, or judged repairable
+    #  A row judged newer than another confirms it like a good one, so repeat until nothing is added.
+    while True:
+        n_judged, notes = len(judged), {}
+        for i in range(window - 1, -1, -1):
+            if i in judged or not np.isfinite(ratio[i]) or OFF_CLOSE[0] <= ratio[i] <= OFF_CLOSE[1]:
+                continue
+            older = next((j for j in range(i + 1, min(c.n, i + 1 + NEAR_ROWS)) if solid[j]), None)
+            newer = next((j for j in range(i - 1, max(-1, i - 1 - NEAR_ROWS), -1) if solid[j]), None)
+            if older is None or _between(sh[i] / count[older], *FIT) \
+                    or not _between(implied[i] / count[older], *FIT):
+                continue                # the reported count is no odder than the EPS: nothing to say
+            if OFF[0] <= ratio[i] <= OFF[1] and abs(implied[i] / count[older] - 1) > AGREES:
+                continue
+            twin = older in judged and near(sh[i], sh[older])
+            if rounding[i] > (EPS_ROUNDING_TWIN if twin else EPS_ROUNDING):
+                continue
+            #  EPS leaves out preferred dividends and the like, so the good rows' own gap is kept; with
+            #  good rows on both sides that agree, the middle one of the three.
+            around_ok = [ratio[j] for j in range(max(0, i - 8), min(c.n, i + 9)) if good[j]]
+            new = float(implied[i] * (np.median(around_ok) if around_ok else 1.0))
+            if newer is not None and abs(count[newer] / count[older] - 1) <= AGREES:
+                new = float(np.median([new, count[newer], count[older]]))
+            why = ('reported %s shares; net income / EPS gives %s, and the period to %s had %s'
+                   % (_amt(sh[i]), _amt(new), c.ends[older], _amt(count[older])))
+
+            def no(text):
+                notes[i] = why + '; but ' + text
+            if newer is not None and not _between(implied[i] / count[newer], *FIT):
+                no('the later periods do not confirm it')
+                continue
+            if any(good[j] and near(sh[i], sh[j]) for j in range(
+                    max(0, i - NEAR_ROWS), min(c.n, i + NEAR_ROWS + 1)) if j != i):
+                no('another period on file supports the reported count')
+                continue
+            before = next((j for j in range(older + 1, min(c.n, older + 1 + NEAR_ROWS)) if solid[j]), None)
+            if newer is None and (before is None or not _between(count[older] / count[before], *FIT)):
+                no('the share count was already changing fast and no later period confirms it')
+                continue
+            #  THE PRICE: market cap / shares of the good rows around it, against the two readings
+            around = [np.log(mc[j] / sh[j]) for j in (older, newer)
+                      if j is not None and good[j] and mc[j] > 0]
+            if not around and older in judged:
+                around = [judged[older]['price']]
+            per_share = _div(_div(c.at(NI, i), c.at(NIPS, i)), sh[i])      # 1: vendor used the wrong count
+            if not around or not mc[i] > 0 or not np.isfinite(per_share):
+                no('there is no price to check it against')
+                continue
+            #  WHICH ERROR.  The vendor's own net income per share says which count it used elsewhere:
+            #  the wrong one -> its market cap is price x wrong count (checked: in every such newest
+            #  row the profile's price is the row's price);  the right one -> the market cap is right.
+            as_is = abs(np.log(mc[i] / sh[i]) - np.mean(around))
+            fixed = abs(np.log(mc[i] / new) - np.mean(around))
+            if abs(per_share - 1) <= .03 and as_is <= np.log(PRICE_JUMP):
+                cap_wrong = True
+            elif abs(per_share * ratio[i] - 1) <= .07 and fixed < as_is - PRICE_MARGIN:
+                cap_wrong = False
+            else:
+                no('the price does not say whether the market cap is wrong with it')
+                continue
+            #  A SPLIT in the newest rows looks the same while EPS is still on the old basis: the price
+            #  drops, the market cap does not.  A later row settles it; until then, flag.
+            times = max(ratio[i], 1 / ratio[i])
+            if cap_wrong and newer is None and fixed < as_is:
+                no('the market cap did not jump with the count, so it may be a split')
+                continue
+            if not cap_wrong and round(times) >= 2 and abs(times / round(times) - 1) <= .03:
+                no('the gap is a whole number, so it may be a split')
+                continue
+            #  A REAL raise, takeover or buyback leaves money or equity behind
+            value = abs(sh[i] - new) * mc[i] / (sh[i] if cap_wrong else new)
+            grown = c.at(EQ, i) - c.at(EQ, i + 1) - c.at(NI, i)
+            money = (max(np.nan_to_num(c.at(ISSUED, i)), np.nan_to_num(grown)) if ratio[i] > 1
+                     else abs(np.nan_to_num(c.at(BUY, i))))
+            if money >= REAL_CHANGE * value:
+                no('%s of new or returned capital in the period may explain it' % _amt(money))
+                continue
+            judged[i] = {'new': new, 'cap_wrong': cap_wrong, 'why': why,
+                         'price': np.log(mc[i] / (sh[i] if cap_wrong else new))}
+            solid[i], count[i] = True, new
+        if len(judged) == n_judged:
+            break
+    for i in sorted(notes, reverse=True):
+        c.flag(i, SHARES, SH, notes[i])
+    for i in sorted(judged, reverse=True):
+        x = judged[i]
+        left = [j for j in range(window) if j != i and not good[j] and near(sh[i], sh[j])
+                and j not in judged]
+        if left:
+            c.flag(i, SHARES, SH, x['why'] + '; but the period to %s has the same count and cannot '
+                   'be proven wrong' % c.ends[left[0]])
+            continue
+        if x['cap_wrong']:
+            c.per_share_moves.add(i)
+            c.set(i, MC, mc[i] * x['new'] / sh[i], SHARES, 'the vendor multiplied the price by the wrong share '
+                  'count; price %s kept' % _amt(mc[i] / sh[i]))
+        else:
+            x['why'] += '; the market cap fits the right count and is kept'
+        if _between(c.at(SHD, i) / sh[i], .9, 1.1):
+            c.set(i, SHD, c.at(SHD, i) * x['new'] / sh[i], SHARES, 'the same error as in the share count')
+        c.set(i, SH, x['new'], SHARES, x['why'])
+    #  An odd count between two repaired or good rows that EPS cannot settle: say that it stays.
+    now = c.a(SH)
+    for i in range(1, window - 1):
+        a, b = now[i - 1], now[i + 1]
+        if (i not in c.marks and not good[i] and {i - 1, i + 1} & set(c.marks)
+                and _between(_div(a, b), .95, 1.05)
+                and not _between(_div(now[i], a), *FIT)
+                and not any(x['row'] == i and x['rule'] == SHARES for x in c.records)):
+            c.flag(i, SHARES, SH, 'reported %s shares between periods of %s and %s; EPS does not settle it, so '
+                   'the vendor\'s count stays' % (_amt(now[i]), _amt(b), _amt(a)))
+
+
+# ---------------------------------------------------------------------------------------------
+#  3. PAYMENTS
+# ---------------------------------------------------------------------------------------------
+MIRROR_FIELDS = {DIV: -1, BUY: -1, ISSUED: 1, INT: 1}     # field -> its normal sign
+MIRROR_TOL, REPEAT_TOL = 1e-3, 5e-3
+PAST_YEARS = 3                      # all of them, at least 2, must pay in the season
+REPEAT_YEARS = 3                    # earlier paying years that must all skip the quarter
+REPEAT_NOTHING = 0.02               # up to 2% of the payment counts as no payment
+REPEAT_SIZE = (0.75, 1.60)          # the payment against last year's: a split payment is smaller
+
+
+def _quarter(p):
+    return int(p[1]) if len(p) == 2 and p[0] == 'Q' and p[1] in '1234' else 0
+
+
+def _missing_payment(a, q, i, before):
+    """(estimate, how) of a payment the vendor lost.  `before`: this fiscal year's earlier quarters.
+    The ONLY guess in the payment rules: yearly statements would replace it by arithmetic.
+    Two or more payments before it: the middle one by size (the smaller of two).  One: never copied.
+    It counts only if the company's own PAST years pay in this season, and then the smaller of the
+    two levels."""
+    if (before != 0).sum() != 1:
+        return (float(before[np.argsort(np.abs(before))[(len(before) - 1) // 2]]),
+                'the %s of those quarters' % ('smaller' if len(before) == 2 else 'middle one'))
+    paid = float(before[before != 0][0])
+    past = []
+    for j in range(i + 4, min(len(a), i + 4 * PAST_YEARS + 1), 4):
+        if q[j] != q[i]:
+            break
+        past.append(a[j])
+    past = np.array(past)
+    regular = len(past) >= 2 and (past * paid > 0).all()
+    if not regular:
+        return 0.0, 'nothing, as the past years do not pay regularly in this quarter'
+    return (min(paid, float(np.median(past)), key=abs),
+            'past years pay in this quarter; the smaller of their usual level and this year\'s payment')
+
+
+def _mirrors(c):
+    if c.rpy != 4:
+        return
+    q = [_quarter(p) for p in c.period]
+    for f, sign in MIRROR_FIELDS.items():
+        if f not in c.v:
+            continue
+        a = c.v[f]                  # oldest first, so a repaired quarter is what the next one sees
+        for i in range(min(c.n - 1, (YEARS + 1) * 4) - 1, -1, -1):
+            k = q[i]
+            if k < 2 or i + k > c.n or q[i + 1:i + k] != list(range(k - 1, 0, -1)):
+                continue
+            before = a[i + 1:i + k]
+            s = before.sum()
+            if not (np.isfinite(a[i] + s) and s != 0 and (before * s >= 0).all()
+                    and abs(a[i] + s) <= MIRROR_TOL * abs(s)):
+                continue
+            base = '%s %s is exactly minus the quarters before it in its year (%s): the vendor had no ' \
+                   'year-to-date figure' % (WORDS[f], _amt(a[i]), _amt(s))
+            if s * sign < 0:
+                if i < 8:
+                    c.flag(i, MIRROR, f, base + '; but those quarters have the unusual sign '
+                           'themselves, so either may be the wrong one')
+                continue
+            if k < 4 and i > 0 and q[i - 1] == k + 1 and a[i - 1] * s > 0 \
+                    and abs(a[i - 1]) >= (1 - MIRROR_TOL) * abs(s):
+                c.set(i - 1, f, a[i - 1] - s, MIRROR, 'held the whole year to date (%s); the '
+                      'quarters before it had %s of that' % (_amt(a[i - 1]), _amt(s)))
+                c.set(i, f, 0.0, MIRROR, base + '; the next quarter holds the whole year to date')
+            else:
+                value, how = _missing_payment(a, q, i, before)
+                c.set(i, f, value, MIRROR, base + '; ESTIMATE: ' + how, estimate=True)
+
+
+def _repeats(c):
+    if c.rpy != 4:
+        return
+    q = [_quarter(p) for p in c.period]
+    for f in (DIV, BUY):
+        if f not in c.v:
+            continue
+        a = c.v[f]
+        for i in range(min(c.n, YEARS * 4)):
+            k = q[i]
+            if k < 2 or i + k > c.n or q[i + 1:i + k] != list(range(k - 1, 0, -1)):
+                continue
+            before = a[i + 1:i + k]
+            s = before.sum()
+            if not (np.isfinite(a[i] + s) and s < 0 and (before <= 0).all()
+                    and abs(a[i] - s) <= REPEAT_TOL * abs(s)):
+                continue
+            #  every other year on file, by its own quarters
+            years = []
+            for j in list(range(i - 4, -1, -4)) + list(range(i + 4, c.n, 4)):
+                if q[j] != k:
+                    break
+                lo = j - (4 - k)
+                if lo >= 0 and j + k <= c.n:
+                    years.append((j > i, a[lo:j + k][::-1]))          # Q1..Q4
+            older = [y for past, y in years if past][:YEARS]
+            paid = [y for y in older if np.isfinite(y).all() and y.sum() < 0]
+            skips = [abs(y[k - 1]) <= REPEAT_NOTHING * abs(s) for _, y in years[:YEARS + 1]]
+            if len(paid) < 2 or not all(skips):
+                continue            # it does pay in that quarter, or has no history: ordinary
+            words = '%s %s repeats the sum of the quarters before it in its year (%s)' % (
+                WORDS[f], _amt(a[i]), _amt(s))
+            now = set(np.flatnonzero(before[::-1] < .05 * s))
+            same = all(set(np.flatnonzero(y < .05 * y.sum())) == now for y in paid)
+            size = _div(s, paid[0].sum())
+            #  one digit and zeros (-1m) can repeat by rounding alone
+            exact = abs(s) / 10 ** np.floor(np.log10(abs(s))) % 1 > 1e-9
+            if len(paid) >= REPEAT_YEARS and len(paid) == len(older) and same and exact \
+                    and _between(size, *REPEAT_SIZE):
+                c.set(i, f, 0.0, REPEAT, words + '; in each of the %d earlier years on file it paid '
+                      'in the same earlier quarter and next to nothing in this one' % len(paid))
+            elif i < 8:
+                c.flag(i, REPEAT, f, words + '; the earlier years skip this quarter but do not prove '
+                       'an error (%s)' % (
+                           'the payment may be split in two' if size < REPEAT_SIZE[0]
+                           else 'a round amount can repeat by chance' if not exact
+                           else 'its payments follow no fixed pattern'))
+
+
+def _pay_in_shares(c):
+    if PAYSH not in c.v:
+        return
+    x = c.a(PAYSH)[:12]
+    gone = ~np.isfinite(x) | (x == 0)
+    rows = [int(i) for i in np.flatnonzero(gone[:2 * c.rpy])]
+    if rows and (~gone).sum() >= 4 and (~gone).mean() >= .5:
+        c.flag(rows[0], SBC, PAYSH, 'pay in shares is zero or missing in %d of the last %d periods (%s) '
+               'although the company reports it in others (usual %s a period)' % (
+                   len(rows), min(c.n, 2 * c.rpy), ', '.join(str(c.ends[i]) for i in rows[:4])
+                   + (' ...' if len(rows) > 4 else ''), _amt(np.median(x[~gone]))))
+
+
+PROFILE_OFF = 1.5
+
+
+def _profile(c, entry):
+    """The vendor's profile: its own market cap / price = the shares today.  FLAG ONLY."""
+    if not isinstance(entry, dict) or entry.get('isAdr') or not c.n:
+        return
+    if entry.get('currency') != c.currency[0]:
+        return                      # another currency or pence: not the same figure
+    try:
+        shares = float(entry.get('mktCap')) / float(entry.get('price'))
+    except (TypeError, ValueError, ZeroDivisionError):
+        return
+    r = _div(c.at(SH, 0), shares)
+    if shares > 0 and np.isfinite(r) and r > 0 and max(r, 1 / r) > PROFILE_OFF:
+        c.flag(0, PROFILE, SH, 'the newest row %s %s shares; the vendor\'s profile gives %s today '
+               '(share classes or a recent issue can explain it)' % (
+                   'uses' if 0 in c.marks else 'reports', _amt(c.at(SH, 0)), _amt(shares)))
+
+
+# ---------------------------------------------------------------------------------------------
+#  figures built from a repaired one
+# ---------------------------------------------------------------------------------------------
+def _derive(c):
+    """Move every vendor ratio of the changed rows by formula(after) / formula(before)."""
+    for i in sorted(c.marks):
+        moved = []
+
+        def scale(f, factor):
+            if f in c.v and np.isfinite(c.v[f][i]) and np.isfinite(factor) and factor != 1:
+                c.v[f][i] *= factor
+                moved.append(f)
+        leg = lambda f, book: 1.0 if f is None else (book[f][i] if f in book else np.nan)
+        #  EBITDA holds interest: follow a repaired interest where the vendor's sum shows it
+        d = c.at(INT, i) - c.vendor[INT][i] if INT in c.v else 0.0
+        if d and EBITDA in c.v and any(m.startswith('%s:%s' % (INT, MIRROR)) for m in c.marks[i]):
+            total = c.at(EBT, i) + c.vendor[INT][i] + c.at(DA, i)
+            if abs(c.v[EBITDA][i] - total) <= .005 * abs(total):
+                c.v[EBITDA][i] += d
+                moved.append(EBITDA)
+        for f, (up, down) in FORMULAS.items():
+            if f not in c.v:
+                continue
+            old, new = _div(leg(up, c.vendor), leg(down, c.vendor)), _div(leg(up, c.v), leg(down, c.v))
+            if np.isfinite(old) and old != 0:
+                scale(f, new / old)
+        if MC in c.v:
+            scale(MCU, _div(c.at(MC, i), c.vendor[MC][i]))
+        if i in c.per_share_moves:
+            for f in PER_SHARE:
+                scale(f, c.vendor[SH][i] / c.at(SH, i))
+        for r in c.records:
+            if r['status'] == REPAIR and r['row'] == i:
+                r['also_moved'] = ', '.join(dict.fromkeys(moved))
+
+
+# ---------------------------------------------------------------------------------------------
+#  the panel
+# ---------------------------------------------------------------------------------------------
+def repair_panel(cdx_df, as_of=None, profile_map=None):
+    """(repaired copy with `COLUMN`, records, {source: positions of its rows, newest first}).
+    Rows not yet published on `as_of` are neither read nor changed.  A company whose repair raises is left alone
+    and named in a flag.  `price`, `epsTTM`, `grahamNumber` are re-stamped by getData_fmp's code."""
+    import getData_fmp as gdf
+    out = cdx_df.copy()
+    w = pd.DataFrame({'source': out['source'].to_numpy(),
+                      '_d': pd.to_datetime(out['date'], errors='coerce').to_numpy(),
+                      '_pe': pd.to_datetime(out['periodEndDate'] if 'periodEndDate' in out.columns
+                                            else out['date'], errors='coerce').to_numpy()})
+    w['pos'] = np.arange(len(w))
+    keep = w['_d'].notna()
+    if as_of is not None:
+        #  PUBLISHED by then, as the scorer cuts it: filing date, else period end + a long lag.
+        from pit_slice import availability_date
+        keep &= (availability_date(out) <= pd.Timestamp(as_of)).to_numpy()
+    w = w[keep].sort_values(['source', '_d', '_pe', 'pos'], ascending=[True, False, False, True],
+                            kind='mergesort')
+    freq = rp.frequency_by_source(out)
+    marks, undo = np.array([''] * len(out), dtype=object), {}
+    records, touched, profile_map = [], {}, profile_map or {}
+    cols = [f for f in dict.fromkeys(RAW + ('period', 'reportedCurrency', 'date', 'periodEndDate'))
+            if f in out.columns]
+    view = out[cols]
+    for source, g in w.groupby('source', sort=False):
+        pos = g['pos'].to_numpy()
+        sub = view.iloc[pos].copy()
+        sub['_d'] = g['_d'].to_numpy()
+        rpy = rp.rows_per_year(freq, source)
+        c = _Company(source, sub, rpy)
+        try:
+            with np.errstate(all='ignore'):
+                _half_rows(c)
+                _share_count(c)
+                _mirrors(c)
+                _repeats(c)
+                _derive(c)
+                _half_cash_flags(c)
+                _pay_in_shares(c)
+                _profile(c, profile_map.get(source))
+            stamped = None
+            if c.marks:
+                pre = out.iloc[pos].reset_index(drop=True)
+                post = pre.copy()
+                for f, a in c.v.items():
+                    hit = np.flatnonzero(~((a == c.vendor[f]) | (np.isnan(a) & np.isnan(c.vendor[f]))))
+                    if len(hit):
+                        col = pd.to_numeric(post[f], errors='coerce').astype('float64')
+                        col.iloc[hit] = a[hit]
+                        post[f] = col
+                if {MC, SH, NI, 'bookValuePerShare'} <= set(post.columns):
+                    post, _ = gdf._restamp_like_fetch(pre, post, rpy, False)
+                stamped = (pre, post)
+        except Exception as e:
+            c.records = [c._rec(FLAG, 0, 'repair_failed', '', np.nan, np.nan,
+                                'the repair of this company failed and was not applied (%s: %s)'
+                                % (type(e).__name__, e))]
+            stamped = None
+            c.marks = {}
+        records += c.records
+        if stamped is not None:
+            pre, post = stamped
+            for i, m in c.marks.items():
+                marks[pos[i]] = '; '.join(m)
+            for f in post.columns:
+                a, b = pre[f], post[f]
+                hit = np.flatnonzero(~((a == b) | (a.isna() & b.isna())).to_numpy(dtype=bool))
+                if len(hit):
+                    out.iloc[pos[hit], out.columns.get_loc(f)] = b.iloc[hit].to_numpy()
+                    for k in hit:
+                        x = a.iloc[k]
+                        undo.setdefault(pos[k], {})[f] = x if isinstance(x, str) or x is None else float(x)
+            touched[source] = pos
+    out[COLUMN] = marks
+    out[ORIGINAL] = [json.dumps(undo[k]) if k in undo else '' for k in range(len(out))]
+    return out, pd.DataFrame(records, columns=COLUMNS), touched
+
+
+def vendor_figures(cdx_df):
+    """(the panel with the vendor's own figures again, the sources that had been repaired).  Works on
+    any cut of a repaired panel: every row carries what was replaced in it."""
+    if ORIGINAL not in cdx_df.columns:
+        return cdx_df, set()
+    out = cdx_df.drop(columns=[COLUMN, ORIGINAL], errors='ignore').copy()
+    hit = np.flatnonzero((cdx_df[ORIGINAL].fillna('') != '').to_numpy())
+    cells = {}
+    for k in hit:
+        for f, x in json.loads(cdx_df[ORIGINAL].iloc[k]).items():
+            cells.setdefault(f, []).append((k, x))
+    for f, at in cells.items():
+        out.iloc[[k for k, _ in at], out.columns.get_loc(f)] = [x for _, x in at]
+    return out, set(cdx_df['source'].iloc[hit])
+
+
+def _positions(cdx_df, sources):
+    """{source: positions of its rows, newest first}, for `_rebuild_stage1`."""
+    w = pd.DataFrame({'source': cdx_df['source'].to_numpy(), 'pos': np.arange(len(cdx_df)),
+                      '_d': pd.to_datetime(cdx_df['date'], errors='coerce').to_numpy(),
+                      '_pe': pd.to_datetime(cdx_df['periodEndDate'] if 'periodEndDate' in cdx_df.columns
+                                            else cdx_df['date'], errors='coerce').to_numpy()})
+    w = w[w['source'].isin(sources) & w['_d'].notna()].sort_values(
+        ['source', '_d', '_pe', 'pos'], ascending=[True, False, False, True], kind='mergesort')
+    return {s: g['pos'].to_numpy() for s, g in w.groupby('source', sort=False)}
+
+
+def vendor_panel(dmdic):
+    """A copy of a run's dictionary with the VENDOR's panel in it, for every backtest: cut at a date,
+    it must see only the repairs that could be proven then, and `run` makes those afresh.  The
+    dictionary itself is not changed; one without repairs comes back as it is."""
+    cdx = dmdic.get('cdx_df')
+    if cdx is None or ORIGINAL not in getattr(cdx, 'columns', ()):
+        return dmdic
+    old, sources = vendor_figures(cdx)
+    out = {k: v for k, v in dmdic.items() if k != KEY}
+    out['cdx_df'] = old
+    if sources and dmdic.get('BoMetric_df') is not None:
+        out['BoMetric_df'], n = _rebuild_stage1(dmdic['BoMetric_df'], cdx, old, _positions(old, sources))
+        if n:
+            import calcScore as csf
+            out.update(csf.getAves2(out['BoMetric_df']))
+    return out
+
+
+def _rebuild_stage1(bm, old, new, touched):
+    """The Stage-1 rows of the touched companies, from getData_fmp's own builder.  Built twice,
+    before and after, and only the cells the repair moved are taken: every other cell keeps its
+    saved value (the oldest saved rows were built on history the panel no longer holds)."""
+    import createDicts as cdic
+    import getData_fmp as gdf
+    dd = cdic.getDicts()
+    packed = (dd[2], dd[3], dd[5], dd[4], dd[6])
+    freq = rp.frequency_by_source(old)
+    where = bm.groupby('source', sort=False).indices
+    out, n = bm.copy(), 0
+    for source, pos in touched.items():
+        rows = where.get(source)
+        if rows is None:
+            continue
+        rpy = rp.rows_per_year(freq, source)
+        built = []
+        for frame in (old, new):
+            tf = frame.iloc[pos].reset_index(drop=True)
+            tmp = pd.DataFrame(columns=list(bm.columns))
+            tmp['date'], tmp['source'] = tf['date'].values, source
+            built.append(gdf.build_bometric_rows(tf, tmp, rpy, dicts=packed, trim=False))
+        day = lambda s: pd.to_datetime(s, errors='coerce').to_numpy()
+        saved, fresh = day(bm['date'].iloc[rows]), day(built[1]['date'])
+        if len(set(saved)) == len(saved) and len(set(fresh)) == len(fresh):
+            at = {d: k for k, d in enumerate(fresh)}
+            pairs = [(r, at[d]) for r, d in zip(rows, saved) if d in at]
+        else:                       # two reports on one date: the frames share their order
+            order = np.argsort(-saved.astype('int64'), kind='stable')
+            pairs = [(rows[o], k) for k, o in enumerate(order) if k < len(fresh)
+                     and saved[o] == fresh[k]]
+        if not pairs:
+            continue
+        to, frm = (np.array(x) for x in zip(*pairs))
+        for f in bm.columns:
+            if f in ('date', 'source') or f not in built[1].columns:
+                continue
+            a, b = (pd.to_numeric(x[f], errors='coerce').to_numpy(dtype='float64')[frm] for x in built)
+            a, b = (np.where(np.isfinite(x), x, np.nan) for x in (a, b))
+            hit = ~((a == b) | (np.isnan(a) & np.isnan(b)))
+            if hit.any():
+                out.iloc[to[hit], out.columns.get_loc(f)] = b[hit]
+                n += int(hit.sum())
+    return out, n
+
+
+# ---------------------------------------------------------------------------------------------
+#  outputs
+# ---------------------------------------------------------------------------------------------
+MAX_LINES = 4
+
+
+def _lines(records):
+    """{source: [plain line, ...]}: one line per repaired row and rule, then the flags."""
+    out = {}
+    for (source, rule, row), g in records[records['status'] == REPAIR].groupby(
+            ['source', 'rule', 'row'], sort=False):
+        first = g[g['field'] == SH].iloc[0] if (g['field'] == SH).any() else g.iloc[0]
+        more = [WORDS.get(f, f) for f in g['field'] if f != first['field']]
+        out.setdefault(source, []).append(
+            'Repaired, period to %s: %s %s -> %s%s. Why: %s.' % (
+                first['period_end'], WORDS.get(first['field'], first['field']),
+                _amt(first['vendor_value']), _amt(first['value_used']),
+                ' (also %s)' % ', '.join(more) if more else '', first['proof']))
+    for source, g in records[records['status'] == FLAG].groupby('source', sort=False):
+        out.setdefault(source, []).extend(
+            'Not repaired, check, period to %s: %s.' % (r.period_end, r.proof) for r in g.itertuples())
+    return {s: x[:MAX_LINES] + (['and %d more in the VendorRepairs CSV' % (len(x) - MAX_LINES)]
+                                if len(x) > MAX_LINES else []) for s, x in out.items()}
+
+
+def lines_for(summary, source):
+    return list(((summary or {}).get('lines') or {}).get(source) or []) if isinstance(summary, dict) else []
+
+
+def _write_csv(records, note, path, run_date):
+    try:
+        if path is None:
+            import transfer_utils as _tu
+            path = os.path.join(_tu.EVIDENCE_DIR,
+                                CSV_NAME % (run_date or pd.Timestamp.today().strftime('%Y-%m-%d')))
+        run = pd.DataFrame([{'status': 'RUN', 'proof': note}], columns=COLUMNS)
+        frames = [records, run] if len(records) else [run]
+        pd.concat(frames, ignore_index=True).to_csv(path, index=False)
+        return path
+    except Exception as e:
+        print('WARNING: could not write the vendor-repairs CSV (%s: %s)' % (type(e).__name__, e), flush=True)
+        return None
+
+
+def _profile_map(dmdic):
+    """This panel's own profile capture, or {}.  Asked for by run (`carveOut` owns the file)."""
+    try:
+        import carveOut as co
+        day = str(dmdic.get('panel_fetch_date') or '')[:10]
+        for folder in (co._MODULE_DIR, '.'):
+            got = co.profile_map_for_run(folder, day) if day else {}
+            if got:
+                return got
+    except Exception:
+        pass
+    return {}
+
+
+def run(dmdic, as_of=None, run_date=None, csv_path=None, profile_map=None, verbose=True):
+    """THE PRODUCTION ENTRY POINT.  Swaps the repaired `cdx_df`, `BoMetric_df` and their medians into
+    `dmdic` and returns the summary (also under `KEY`), or None when OFF.  NEVER RAISES."""
+    if not ENABLED:
+        if verbose:
+            print('VENDOR REPAIRS: OFF -- the vendor\'s figures are used as they are.', flush=True)
+        return None
+    cdx = dmdic.get('cdx_df')
+    done = dmdic.get(KEY)
+    if cdx is not None and COLUMN in getattr(cdx, 'columns', ()) and isinstance(done, dict) \
+            and done.get('scope') == (len(cdx), str(as_of)):
+        if verbose:
+            print('VENDOR REPAIRS: this panel is already repaired -- nothing more changed.', flush=True)
+        return done
+    try:
+        #  A repaired panel that comes back cut (a backtest on a saved run): its repairs may rest on
+        #  rows that are gone, so start again from the vendor's figures it carries.
+        vendor, before = vendor_figures(cdx)
+        new, records, touched = repair_panel(
+            vendor, as_of=as_of, profile_map=_profile_map(dmdic) if profile_map is None else profile_map)
+        update = {'cdx_df': new}
+        bm = dmdic.get('BoMetric_df')
+        n_stage1 = 0
+        if before:
+            touched = _positions(new, before | set(touched))
+        if touched and bm is not None and len(bm):
+            fixed, n_stage1 = _rebuild_stage1(bm, cdx, new, touched)
+            if n_stage1:
+                import calcScore as csf
+                update['BoMetric_df'] = fixed
+                update.update(csf.getAves2(fixed))
+        fixes, flags = records[records['status'] == REPAIR], records[records['status'] == FLAG]
+        count = lambda t, r: (int(t.loc[t['rule'] == r, ['source', 'row']].drop_duplicates().shape[0]),
+                              int(t.loc[t['rule'] == r, 'source'].nunique()))
+        by_rule = {r: count(fixes, r) for r in REPAIR_RULES}
+        flagged = {r: count(flags, r) for r in dict.fromkeys(flags['rule'])}
+        guessed = {r: int(((fixes['rule'] == r) & (fixes['kind'] == ESTIMATE)).sum()) for r in REPAIR_RULES}
+        text = '; '.join('%s %d rows at %d companies%s' % (
+            (RULE_WORDS[r],) + by_rule[r] + (', %d figures estimated' % guessed[r] if guessed[r] else '',))
+            for r in REPAIR_RULES)
+        note = ('%d figures repaired at %d of %d companies (%s); %d flags at %d companies, not changed.'
+                % (len(fixes), fixes['source'].nunique(), new['source'].nunique(), text, len(flags),
+                   flags['source'].nunique()))
+        summary = {'enabled': True, 'n_repaired': len(fixes), 'n_companies': int(fixes['source'].nunique()),
+                   'by_rule': by_rule, 'estimates': guessed, 'scope': (len(cdx), str(as_of)),
+                   'flags': flagged, 'stage1_cells': n_stage1, 'note': note,
+                   'lines': _lines(records), 'records': records}
+        summary['csv'] = _write_csv(records, note, csv_path, run_date)
+    except Exception as e:
+        reason = '%s: %s' % (type(e).__name__, e)
+        print('!' * 78 + '\n!!! VENDOR REPAIRS FAILED (%s) -- NOTHING was repaired; the vendor\'s figures '
+              'are used as they are.\n' % reason + '!' * 78, flush=True)
+        _write_csv(pd.DataFrame(columns=COLUMNS), 'FAILED, nothing repaired: ' + reason, csv_path, run_date)
+        return {'enabled': True, 'failed': reason, 'lines': {}}
+    dmdic.update(update)
+    dmdic[KEY] = summary
+    if verbose:
+        print('VENDOR REPAIRS: %s -> %s' % (note, summary['csv'] or '<not written>'), flush=True)
+    return summary

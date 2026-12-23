@@ -254,6 +254,7 @@ _EVIDENCE_GLOBS = (
     'MarketCapBand_*.csv',
     'MeanBarCalibration-*.csv',
     'MissingDataFillReport_*.csv',
+    'PriceRoom_*.csv',
     'RawMetricsTop100*.csv',
     'ReportingFrequencyConflicts_*.csv',
     #  The SINGLE-METRIC SHARE CAP REPORT (2026-09-01) -- the disclosure that a name which
@@ -264,6 +265,7 @@ _EVIDENCE_GLOBS = (
     'SideList_*.csv',
     'Stage1VetoEjections_*.csv',
     'VendorContaminationFlags_*.csv',
+    'VendorRepairs_*.csv',
     'delisted_tickers_*.csv',
     'pick_log*.csv',
     'real_prices.csv',

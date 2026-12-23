@@ -159,6 +159,11 @@ def transfer_outputs_to_drive(transfer_dir, configdic, verbose=True):
         #  newest 8 rows that contradicts another figure of the same period or breaks from the
         #  company's own history.  Report only; written through `transfer_utils.EVIDENCE_DIR`.
         'SuspiciousFigures_*.csv',
+        #  VENDOR REPAIRS (CEO, 2026-12-23) -- every vendor figure this run corrected, with the
+        #  old value, the value used and the proof, and every suspicious one it left alone.
+        'VendorRepairs_*.csv',
+        #  PRICE SINCE THE FILTER DATE and room to rise (Stefan, 2026-12-23), one row per listed company.
+        'PriceRoom_*.csv',
         #  The SINGLE-METRIC SHARE CAP REPORT (2026-09-01) -- every name the cap touched and
         #  every name it COULD NOT cap, with the share before and after.  It ships by exactly
         #  the rule stated above, and for the sharper reason that the uncappable case needs
@@ -1613,7 +1618,8 @@ def main():
                 if _bt_dir not in sys.path:
                     sys.path.insert(0, _bt_dir)
                 import pipeline_analysis as _pa
-                _pa.run_analysis_suite(resdic, configdic)
+                import vendor_repairs as _vrp       # the vendor's figures: see the backtest below
+                _pa.run_analysis_suite(_vrp.vendor_panel(resdic), configdic)
             except Exception:
                 import traceback as _tb
                 _pa_banner = ("\n" + "!" * 78 + "\n"
@@ -1657,8 +1663,11 @@ def main():
             print("\n" + "="*70)
             print("RUNNING UNIFIED BACKTESTING")
             print("="*70)
+            #  THE VENDOR'S FIGURES, not the repaired ones: a repair can rest on a later report, so
+            #  each buy date must make its own (`postBoWrapper` does) from what was public then.
+            import vendor_repairs as _vrp
             bt.run_all(
-                dmdic=resdic,
+                dmdic=_vrp.vendor_panel(resdic),
                 buy_years=configdic.get('backtest_buy_years', None),
                 eval_years_list=configdic.get('backtest_eval_years', None),
                 topn=configdic.get('backtest_topn', 100),

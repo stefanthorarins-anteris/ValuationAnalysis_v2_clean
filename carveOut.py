@@ -3061,7 +3061,7 @@ DOLLARVOL_STATUS_FX_UNRESOLVED = 'fx-unresolved:%s'    # currency known, rate re
 
 
 def _load_volavg_profile_map(volavg_pickle=None):
-    """{sym: {'volAvg', 'asof', 'price', 'currency'}} from the same pickle `_load_volavg_map`
+    """{sym: {'volAvg', 'asof', 'price', 'currency', 'mktCap', 'isAdr'}} from the same pickle `_load_volavg_map`
     reads -- a SECOND, WIDER view of the same file.
 
     DELIBERATELY NOT A WIDENING OF `_load_volavg_map`.  That loader documents itself as the
@@ -3094,9 +3094,12 @@ def _load_volavg_profile_map(volavg_pickle=None):
     for sym, v in d.items():
         if isinstance(v, dict):
             out[sym] = {'volAvg': v.get('volAvg'), 'asof': v.get('asof'),
-                        'price': v.get('price'), 'currency': v.get('currency')}
+                        'price': v.get('price'), 'currency': v.get('currency'),
+                        #  mktCap / price = the shares today: `vendor_repairs` and `price_room` compare.
+                        'mktCap': v.get('mktCap'), 'isAdr': v.get('isAdr')}
         else:
-            out[sym] = {'volAvg': v, 'asof': None, 'price': None, 'currency': None}
+            out[sym] = {'volAvg': v, 'asof': None, 'price': None, 'currency': None,
+                        'mktCap': None}
     return out
 
 

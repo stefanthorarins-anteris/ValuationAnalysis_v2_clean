@@ -5,6 +5,7 @@ import meanBars as mb
 import nan_policy as npol
 import getData_gen as gdg
 import list_order as lo
+import price_room
 import postBoRank as pbr
 import reporting_period as rp
 import forensicFlags as ff
@@ -315,6 +316,19 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
         print("TRADED-VALUE FLOOR: OFF (%s). This scoring pass is NOT screened on today's "
               "liquidity -- which is correct for a point-in-time or date-filtered panel, and "
               "is NOT a finding that the pool is liquid." % _why, flush=True)
+
+    #  VENDOR REPAIRS (CEO, 2026-12-23) -- BEFORE ANYTHING READS THE PANEL.  Figures the company's
+    #  own other figures prove wrong are corrected on a copy, which replaces the frames in `dmdic`,
+    #  so scores, filters, pages and saved results all read one panel.  The saved Bometric panel
+    #  keeps the vendor's figures.  `vendor_repairs.run` never raises: a failure is loud and the
+    #  panel stays as it was.  The profile (today's share count) is only for a live run.
+    _vendor_cdx = dmdic.get('cdx_df', pd.DataFrame())
+    try:
+        import vendor_repairs as _vrp
+        _vrp.run(dmdic, as_of=as_of, profile_map=None if _dv_floor else {})
+    except Exception as _vre:
+        print('!!! VENDOR REPAIRS COULD NOT RUN (%s: %s) -- the vendor\'s figures are used as '
+              'they are.' % (type(_vre).__name__, _vre), flush=True)
     
     # Diagnostic: Check input data BEFORE any calculations
     print("\n" + "="*60, flush=True)
@@ -857,10 +871,12 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
     #  the findings go to SuspiciousFigures_<date>.csv and the deck pages.  NOTHING is changed:
     #  no value is blanked (a NaN scores as a Stage-1 FAIL), no score or rank moves.
     #  `suspicious_figures.run` never raises; a failure is loud and the run goes on.
+    #  It is given the VENDOR's panel, from before the repairs: on the repaired one it would
+    #  go blind to exactly the errors that were repaired.
     _suspicious_summary = None
     try:
         import suspicious_figures as _sfg
-        _suspicious_summary = _sfg.run(cdx_df)
+        _suspicious_summary = _sfg.run(_vendor_cdx)
     except Exception as _sfe:
         _suspicious_summary = {'enabled': True,
                                'failed': 'suspicious_figures could not run (%s: %s)'
@@ -948,6 +964,9 @@ def postBoWrapper(dmdic, as_of=None, dollarvol_floor='auto'):
     if _suspicious_summary is not None:
         #  Only when the detector was ON.  The deck's per-name 'Check this figure' lines read it.
         resdic['suspicious_figures'] = _suspicious_summary
+    if dmdic.get('vendor_repairs') is not None:
+        #  Only when repairs were ON.  The deck and the XLSX pages read it.
+        resdic['vendor_repairs'] = dmdic['vendor_repairs']
 
     # --- Side-lists: guarded best-effort, AFTER resdic is complete -------------
     # Only runs if the partition succeeded.  Per-cohort try/except so one
@@ -1370,6 +1389,9 @@ def writeResWrapper(resdic):
 
     # create presentation xlsx of ntopxlsx stocks. When currency data is present the
     # general top-N is drawn from the General band (>$300M); pending currency -> unchanged.
+    #  PRICE SINCE THE FILTER DATE AND ROOM TO RISE (`price_room`): information only, never raises.
+    #  After the AggScore CSV stage, whose profile answers it may use; before the XLSX, which prints it.
+    _price_table = price_room.run(resdic, fidag)
     fname_presentationtop= f'PresentationTop{ntopxlsx}-{fidag}_{datasource}_{tickerfilter}.xlsx'
     # GUARDED (fix, 2026-07-31), same reasoning as the AggScore CSV above: ~7 API calls x
     # ntopxlsx names, previously unguarded, and everything after it (side-lists, band CSVs,
@@ -1387,7 +1409,9 @@ def writeResWrapper(resdic):
             #  It is what makes the workbook's current ratio and the CSV's the same number:
             #  one panel, one function (`_current_ratio_panel_table`), two artifacts.
             #  `cdx_dftop100` covers the top-100, so it covers these twenty names.
-            cdx_df=resdic.get('cdx_dftop100'))
+            cdx_df=resdic.get('cdx_dftop100'),
+            repairs=resdic.get('vendor_repairs'),
+            price_lines=price_room.by_source(_price_table))
     except Exception as _e:
         print(f'WARNING: presentation XLSX stage failed ({type(_e).__name__}: {_e}); '
               f'{fname_presentationtop} may be missing or partial. Every LATER deliverable '
@@ -1612,6 +1636,7 @@ def writeResWrapper(resdic):
     # ------------------------------------------------------------------------------ #
     deliverables = ([fname_AggScoretop, fname_presentationtop, fname_forensic]
                     + sidelist_fnames + band_fnames + reviewref_fnames)
+    price_room.add_to_csvs(_price_table, deliverables)
 
     #  THE ROW DECLARATION (2026-09-03).  {filename: len(frame it was written from)} for the
     #  two COMPACT kinds -- the ones no byte floor can judge, because a five-row cohort list
@@ -2493,6 +2518,7 @@ def writeBoAggToCSV(fb_df, mscore, cscore, baseurl, api_key, ntopagg, fname_AggS
             else:
                 temp_resp_pr = gdg.safe_json_list(
                     f'{baseurl}v3/profile/{symb}?apikey={api_key}', label='profile %s' % symb)
+            price_room.note_profile(symb, temp_resp_pr)
 
             # ==== VA_OFFLINE_NO_DCF DOES **NOT** GATE THIS FETCH -- CEO, 2026-08-31 ====
             # DELIBERATE, NOT AN OVERSIGHT, and the weight is written here so it reads as a
@@ -3068,8 +3094,10 @@ def writeBoAggToCSV(fb_df, mscore, cscore, baseurl, api_key, ntopagg, fname_AggS
     return flag_df
 
 def createPresentation(finalBoRank_df, mscore, cscore, baseurl, api_key, topn, fname, years, flag_df=None,
-                       bands=None, cdx_df=None):
-    """`cdx_df` -- `resdic['cdx_dftop100']`, the run's OWN fundamentals panel for these
+                       bands=None, cdx_df=None, repairs=None, price_lines=None):
+    """`repairs` -- `resdic['vendor_repairs']`: the vendor figures corrected for these names.
+
+    `cdx_df` -- `resdic['cdx_dftop100']`, the run's OWN fundamentals panel for these
     names.  It supplies the ONE current ratio this sheet publishes (see `XL_CURRATIO_CELL`),
     computed by `_current_ratio_panel_table`, i.e. the SAME FUNCTION over the SAME FRAME
     that fills the `currentRatio` column of `AggScoreTop100`.
@@ -3591,6 +3619,21 @@ def createPresentation(finalBoRank_df, mscore, cscore, baseurl, api_key, topn, f
                 ws.cell(row=frow0 + i, column=fcol).font = bold_font
                 ws.cell(row=frow0 + i, column=fcol).value = label
                 ws.cell(row=frow0 + i, column=fcol + 1).value = ('' if val is None else str(val))
+
+        #  NOTES UNDER EVERYTHING ELSE, one line each: the vendor figures corrected for this name, and the
+        #  price since the filter date.  Below the last used row of these two columns, so nothing written
+        #  above (warnings, the list of peers, the forensic block) can share a cell with them.
+        _rep = [x for x in ((repairs or {}).get('lines') or {}).get(symb, ()) if x.startswith('Repaired')]
+        _notes = [('Vendor figures repaired', ('%d repairs, see the deck. ' % len(_rep) if len(_rep) > 1 else '')
+                   + _rep[0])] if _rep else []
+        _notes += [('Price since the filter date' if _i == 0 else None, _t) for _i, _t in
+                   enumerate(x for x in (price_lines or {}).get(symb, ()) if x)]
+        _last = max(c.row for col in ws.iter_cols(min_col=psdf_col, max_col=psdf_col + 1) for c in col
+                    if c.value is not None)
+        for _r, (_k, _t) in enumerate(_notes, _last + 2):
+            ws.cell(row=_r, column=psdf_col).font = bold_font
+            ws.cell(row=_r, column=psdf_col).value = _k
+            ws.cell(row=_r, column=psdf_col + 1).value = _t[:250]
 
         resize_columns(ws)
 

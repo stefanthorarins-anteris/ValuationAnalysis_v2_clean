@@ -224,6 +224,7 @@ def facts(run_dir, tickers):
     import pandas as pd
     import new_filter3 as nf3
     import reporting_period as rp
+    import vendor_repairs as vr
     files = sorted(glob.glob(os.path.join(run_dir, 'postRank_*.pickle')))
     if not files:
         raise SystemExit('no postRank_*.pickle in %s' % run_dir)
@@ -250,7 +251,10 @@ def facts(run_dir, tickers):
         for k in [c for c in flows + stocks if c in g]:
             v = pd.to_numeric(g[k], errors='coerce').to_numpy(dtype=float)
             if k in nf3.ONE_WAY:                      # as the score reads them
-                v, rows = nf3._mend_quarter(v, n)
+                if vr.COLUMN in g:                    # already repaired, for every reader
+                    rows = [i for i, x in enumerate(g[vr.COLUMN]) if vr.is_estimate(x, k)]
+                else:
+                    v, rows = nf3._mend_quarter(v, n)
                 v = np.abs(v)
                 if any(i < 5 * n for i in rows):
                     out.append('  (%s: a quarter that only cancelled the other three is estimated)' % k)

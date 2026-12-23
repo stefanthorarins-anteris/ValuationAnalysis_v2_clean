@@ -54,7 +54,9 @@ import stage2_metrics as sm
 import flag_filter
 import list_order
 import pick_review
+import price_room
 import new_filter3 as nf3
+import vendor_repairs
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(message)s')
@@ -583,6 +585,30 @@ def suspicious_figures_banner(report):
         return ('<div class="basis-warning"><strong>⚠ SUSPICIOUS-FIGURES CHECK DID NOT RUN —'
                 '</strong> no figure was checked this run ('
                 + escape(str(report['failed'])) + '). Nothing else is affected.</div>')
+    return ''
+
+
+def vendor_repairs_note(report, ticker):
+    """Per-name lines from `vendor_repairs` (CEO, 2026-12-23): vendor figures that were corrected,
+    with the proof, and suspicious ones that were not.  '' when the name has none."""
+    lines = vendor_repairs.lines_for(report, ticker)
+    if not lines:
+        return ''
+    where = (' All repairs are in VendorRepairs_&lt;date&gt;.csv.' if report.get('csv')
+             else ' The VendorRepairs CSV could not be written this run.')
+    return (f'<div class="meta-row"><span class="flag AMBER" title="Vendor figures that the '
+            f'company\'s own other figures prove wrong. The repaired figure is used everywhere: '
+            f'scores, filters and this page. The Check figures lines describe the vendor\'s '
+            f'figures before the repair.{where}">Vendor figures</span>'
+            + ''.join('<div>%s</div>' % escape(str(x)) for x in lines) + '</div>')
+
+
+def vendor_repairs_banner(report):
+    """Run-level line: only when the repairs FAILED and the vendor's figures were used."""
+    if isinstance(report, dict) and report.get('failed'):
+        return ('<div class="basis-warning"><strong>⚠ VENDOR FIGURES WERE NOT REPAIRED —'
+                '</strong> every score uses the vendor\'s figures as they are ('
+                + escape(str(report['failed'])) + ').</div>')
     return ''
 
 
@@ -2299,7 +2325,9 @@ def load_run_data(run_dir, valuation_repo, run_date=None):
         'stage1_veto': stage1_veto,
         'flag_filter': flag_filter_report,
         'suspicious_figures': suspicious_report,
+        'vendor_repairs': boresults_dic.get('vendor_repairs'),
         'pick_reviews': pick_review.load(run_dir),
+        'price_room': price_room.load(run_dir, run_date),
         #  Inputs to the off-CSV fallback (reviewer H-1); each may be empty/None.
         'fill_by_name': fill_by_name,
         'clone_map': clone_map,
@@ -3490,7 +3518,7 @@ class PresentationBuilder:
                 <span><strong>Nav Bucket:</strong> {nav_bucket}</span>
                 <span><strong>FMP Rating:</strong> {rating}</span>
             </div>
-            {nf3_html}{flag_filter_warning(self.data.get('flag_filter'), ticker)}{suspicious_figures_warning(self.data.get('suspicious_figures'), ticker)}{self._yahoo_block(ticker)}
+            {nf3_html}{flag_filter_warning(self.data.get('flag_filter'), ticker)}{vendor_repairs_note(self.data.get('vendor_repairs'), ticker)}{suspicious_figures_warning(self.data.get('suspicious_figures'), ticker)}{self._yahoo_block(ticker)}
             <div class="editable">
                 <label>Why is this cheap? ____________________________________________</label>
             </div>
@@ -4153,6 +4181,7 @@ class PresentationBuilder:
         """
 
         html += pick_review.page_html((self.data.get('pick_reviews') or ({}, []))[0].get(ticker))
+        html += price_room.page_html(self.data.get('price_room'), ticker)
         html += self.section_a_identity(ticker, rank)
         html += self.section_b_flags(ticker)
         html += self.section_c_valuation(ticker, cohort_label)
@@ -4238,8 +4267,12 @@ class PresentationBuilder:
                    + veto_scope_banner(self.data.get('stage1_veto'))
                    + flag_filter_banner(self.data.get('flag_filter'))
                    + list_order_banner(postrank_df)
+                   + vendor_repairs_banner(self.data.get('vendor_repairs'))
                    + suspicious_figures_banner(self.data.get('suspicious_figures'))
                    + pick_review.table_html(*(self.data.get('pick_reviews') or ({}, [])), general_top20)
+                   + price_room.table_html(self.data.get('price_room'), [('General top 20', general_top20)]
+                                           + [(self._BAND_TITLES.get(b, b), t) for b, t in band_names.items()
+                                              if b != 'General'] + list(cohort_names.items()))
                    + self._icon_legend())
         if banded:
             # PRIMARY: banded partition. Each general-pool name renders once, under its

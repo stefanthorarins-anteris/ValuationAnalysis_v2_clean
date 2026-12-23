@@ -657,7 +657,8 @@ def test_postbo_only_stores_the_summary_and_changes_no_frame():
               and getattr(n.value, 'id', '') == '_suspicious_summary']
     assert len(stores) == 1
     assert len(uses) == 3       # the failure message, the `is not None` test, the store
-    i_run = src.index('_sfg.run(cdx_df)')
+    #  the vendor's panel, from before `vendor_repairs` corrected it
+    i_run = src.index('_sfg.run(_vendor_cdx)')
     assert src.index('general_scores.head(100)') < i_run < src.index('_ffl.run_general(')
 
 
